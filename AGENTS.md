@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Lentera
+- The app is vanilla HTML/CSS/JS in public/ (index.html, app.js, style.css, manifest.json, sw.js); the React "/" route only redirects to /index.html. Why: user required vanilla files.
+- PDF rendering uses pdf.js copied into public/vendor so it works offline; bump CACHE in sw.js when shell files change.
+- sw.js registration is skipped in Lovable preview/iframe hosts to avoid stale previews.

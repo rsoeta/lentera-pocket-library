@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lentera — Bacaan yang menyala saat lampu padam</title>
+<meta name="description" content="Perpustakaan digital yang 100% jalan offline.">
+<meta name="theme-color" content="#0b0906">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="library" class="view">
+  <header class="top">
+    <img src="/icon.svg" alt="" class="logo">
+    <div><h1>Lentera</h1><p class="tag">Bacaan yang menyala saat lampu padam.</p></div>
+    <span id="net" class="net"></span>
+  </header>
+  <div class="tools">
+    <input id="search" type="search" placeholder="Cari judul…" aria-label="Cari judul">
+    <label class="btn primary">+ Tambah buku<input id="file" type="file" accept=".pdf,.txt,application/pdf,text/plain" multiple hidden></label>
+  </div>
+  <button id="install" class="btn ghost" hidden>Pasang di layar utama</button>
+  <section id="continue" hidden></section>
+  <p id="status" class="muted"></p>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty" hidden><div class="flame"></div><p>Rak masih kosong.<br>Tambahkan PDF atau TXT — setelah itu bisa dibaca kapan pun, tanpa sinyal.</p></div>
+</div>
+
+<div id="reader" class="view" hidden>
+  <header class="rbar">
+    <button id="back" class="icon" aria-label="Kembali">←</button>
+    <h2 id="rtitle"></h2>
+    <button id="fminus" class="icon" aria-label="Perkecil huruf">A−</button>
+    <button id="fplus" class="icon" aria-label="Perbesar huruf">A+</button>
+    <button id="theme" class="icon" aria-label="Ganti mode">◐</button>
+  </header>
+  <main id="page" class="page"></main>
+  <footer class="rfoot"><span id="prog"></span></footer>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
