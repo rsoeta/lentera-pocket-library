@@ -1,0 +1,68 @@
+import { strToU8, zipSync } from 'fflate';
+import { describe, expect, it } from 'vitest';
+import { BookFormatError, detectFormat, markdownToHtml, parseDocx, parseEpub, sanitizeHtml } from '../../public/formats.js';
+
+const xml = (name: string, text: string) => [name, strToU8(text)] as const;
+
+describe('Format buku lokal', () => {
+  it('mengenali keenam jenis berkas yang didukung', () => {
+    for (const [name, expected] of [['a.pdf', 'pdf'], ['a.txt', 'txt'], ['a.epub', 'epub'], ['a.docx', 'docx'], ['a.md', 'md'], ['a.html', 'html']] as const) {
+      expect(detectFormat({ name, type: '' })).toBe(expected);
+    }
+    expect(detectFormat({ name: 'a.exe', type: '' })).toBeNull();
+  });
+
+  it('mempertahankan heading, daftar, dan bold Markdown tanpa menjalankan HTML mentah', () => {
+    const html = markdownToHtml('# Algoritma\n\n**Penting**\n\n- Nyalakan\n- Baca\n\n<script>alert(1)</script>');
+    expect(html).toContain('<h1>Algoritma</h1>');
+    expect(html).toContain('<strong>Penting</strong>');
+    expect(html).toContain('<ul><li>Nyalakan</li><li>Baca</li></ul>');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;');
+  });
+
+  it('menghapus skrip dan sumber daya jarak jauh dari HTML', () => {
+    const html = sanitizeHtml('<h1>Catatan</h1><script>alert(1)</script><p onclick="alert(1)"><strong>Aman</strong></p><img src="https://example.com/x.png">');
+    expect(html).toContain('<h1>Catatan</h1>');
+    expect(html).toContain('<strong>Aman</strong>');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('onclick');
+    expect(html).not.toContain('example.com');
+  });
+
+  it('mengubah heading, daftar bullet, dan bold DOCX menjadi HTML bacaan', () => {
+    const bytes = zipSync(Object.fromEntries([
+      xml('word/document.xml', '<w:document xmlns:w="w"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Materi</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Siapkan buku</w:t></w:r></w:p><w:p><w:r><w:t>Paragraf polos</w:t></w:r></w:p></w:body></w:document>'),
+      xml('word/numbering.xml', '<w:numbering xmlns:w="w"><w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="2"/></w:num></w:numbering>'),
+      xml('docProps/core.xml', '<cp:coreProperties xmlns:cp="cp" xmlns:dc="dc"><dc:title>Materi Informatika</dc:title><dc:creator>Bu Guru</dc:creator></cp:coreProperties>'),
+    ]));
+    const result = parseDocx(bytes);
+    expect(result.title).toBe('Materi Informatika');
+    expect(result.author).toBe('Bu Guru');
+    expect(result.html).toContain('<h1>Materi</h1>');
+    expect(result.html).toContain('<ul><li><strong>Siapkan buku</strong></li></ul>');
+  });
+
+  it('membaca judul, penulis, cover, bab, dan daftar isi EPUB', () => {
+    const bytes = zipSync(Object.fromEntries([
+      xml('META-INF/container.xml', '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),
+      xml('OPS/package.opf', '<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="dc"><dc:title>Lentera Digital</dc:title><dc:creator>Rian Sutarsa</dc:creator></metadata><manifest><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>'),
+      ['OPS/cover.png', new Uint8Array([1, 2, 3])],
+      xml('OPS/ch1.xhtml', '<html><body><h1>Malam Pertama</h1><p><strong>Nyala.</strong></p></body></html>'),
+      xml('OPS/ch2.xhtml', '<html><body><h1>Pagi</h1><p>Terang.</p></body></html>'),
+      xml('OPS/nav.xhtml', '<html><body><nav><ol><li><a href="ch1.xhtml">Malam Pertama</a></li><li><a href="ch2.xhtml">Pagi</a></li></ol></nav></body></html>'),
+    ]));
+    const result = parseEpub(bytes);
+    expect(result.title).toBe('Lentera Digital');
+    expect(result.author).toBe('Rian Sutarsa');
+    expect(result.cover).toMatch(/^data:image\/png;base64,/);
+    expect(result.chapters).toHaveLength(2);
+    expect(result.chapters[0]?.html).toContain('<strong>Nyala.</strong>');
+    expect(result.toc.map(item => item.title)).toEqual(['Malam Pertama', 'Pagi']);
+  });
+
+  it('memberikan error yang jelas untuk arsip EPUB rusak', () => {
+    expect(() => parseEpub(new Uint8Array([1, 2, 3]))).toThrow(BookFormatError);
+    expect(() => parseEpub(new Uint8Array([1, 2, 3]))).toThrow('EPUB tidak dapat dibuka');
+  });
+});

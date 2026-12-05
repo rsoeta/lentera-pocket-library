@@ -5,8 +5,12 @@ import { useEffect } from "react";
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Lentera — Bacaan yang menyala saat lampu padam" },
-      { name: "description", content: "Perpustakaan digital yang 100% jalan offline." },
+      { title: "Lentera — Perpustakaan offline" },
+      { name: "description", content: "Baca PDF, EPUB, DOCX, Markdown, HTML, dan TXT tanpa sinyal." },
+      { property: "og:title", content: "Lentera — Perpustakaan offline" },
+      { property: "og:description", content: "Bacaan yang menyala saat lampu padam, tersimpan sepenuhnya di perangkat." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
     ],
   }),
   component: Index,
