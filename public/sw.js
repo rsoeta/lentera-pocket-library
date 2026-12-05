@@ -1,5 +1,5 @@
-const CACHE = 'lentera-v1';
-const SHELL = ['/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/icon-180.png','/vendor/pdf.min.mjs','/vendor/pdf.worker.min.mjs'];
+const CACHE = 'lentera-v2';
+const SHELL = ['/index.html','/app.js','/seed.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/icon-180.png','/vendor/pdf.min.mjs','/vendor/pdf.worker.min.mjs'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('lentera-') && k !== CACHE) await caches.delete(k);

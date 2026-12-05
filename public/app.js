@@ -69,7 +69,15 @@ $('#file').onchange = async e => {
       await tx('files', 'readwrite', s => s.put(data, id)); await putBook(book);
     } catch (err) { alert(`Gagal menyimpan ${f.name}: ${err.message}`); }
   }
-  render();
+  async function seed() {
+  if (localStorage.getItem('lentera-seeded')) return;
+  const { default: list } = await import('/seed.js');
+  for (const [i, b] of list.entries()) { const id = 'contoh-' + i;
+    await tx('files', 'readwrite', s => s.put(b.text, id));
+    await putBook({ id, title: b.title, type: 'txt', size: new Blob([b.text]).size, added: Date.now() - i, progress: 0 }); }
+  localStorage.setItem('lentera-seeded', '1');
+}
+seed().catch(() => {}).finally(render);
 };
 async function pdfCover(blob) {
   const lib = await loadPdf();
@@ -149,4 +157,12 @@ if ('serviceWorker' in navigator) {
   if (isPreview) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.active?.scriptURL.endsWith('/sw.js') && r.unregister()));
   else navigator.serviceWorker.register('/sw.js');
 }
-render();
+async function seed() {
+  if (localStorage.getItem('lentera-seeded')) return;
+  const { default: list } = await import('/seed.js');
+  for (const [i, b] of list.entries()) { const id = 'contoh-' + i;
+    await tx('files', 'readwrite', s => s.put(b.text, id));
+    await putBook({ id, title: b.title, type: 'txt', size: new Blob([b.text]).size, added: Date.now() - i, progress: 0 }); }
+  localStorage.setItem('lentera-seeded', '1');
+}
+seed().catch(() => {}).finally(render);
