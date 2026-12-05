@@ -1,4 +1,4 @@
-const CACHE = 'lentera-v3';
+const CACHE = 'lentera-v4';
 const SHELL = ['/index.html','/app.js','/formats.js','/seed.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/icon-180.png','/vendor/pdf.min.mjs','/vendor/pdf.worker.min.mjs','/vendor/fflate.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => e.waitUntil((async () => {

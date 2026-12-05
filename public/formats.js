@@ -298,20 +298,51 @@ function tocFromNcx(doc, ncxPath, chapterIndex) {
   return result.sort((a, b) => a.index - b.index);
 }
 
+const NOT_EPUB = 'File ini bukan EPUB yang valid. Coba download ulang dari sumber lain atau ubah ke PDF.';
+function normPath(p) {
+  let s = String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').split('#')[0];
+  try { s = decodeURIComponent(s); } catch {}
+  return s.toLowerCase();
+}
+// Akses entri ZIP yang toleran: tidak peka huruf besar/kecil, garis miring terbalik, atau %20.
+function tolerantEntries(raw) {
+  const index = new Map();
+  for (const key of Object.keys(raw)) if (!key.endsWith('/')) index.set(normPath(key), key);
+  return new Proxy(raw, { get: (t, k) => typeof k !== 'string' ? t[k] : (k in t ? t[k] : t[index.get(normPath(k))]) });
+}
 export function parseEpub(bytes) {
-  const entries = unzip(bytes, 'EPUB');
-  if (!entries['META-INF/container.xml']) throw new BookFormatError('EPUB tidak valid: berkas container.xml tidak ditemukan.');
-  const container = xmlDoc(strFromU8(entries['META-INF/container.xml']), 'EPUB');
-  const rootfile = first(container, 'rootfile');
-  const opfPath = attr(rootfile, 'full-path');
-  if (!opfPath || !entries[opfPath]) throw new BookFormatError('EPUB tidak valid: informasi paket buku tidak ditemukan.');
+  const u8 = new Uint8Array(bytes);
+  if (u8.length < 4 || u8[0] !== 0x50 || u8[1] !== 0x4b) { console.error('[Lentera EPUB] Bukan arsip ZIP, byte awal:', [...u8.slice(0, 4)]); throw new BookFormatError(NOT_EPUB); }
+  let rawEntries;
+  try { rawEntries = unzipSync(u8); } catch (error) { console.error('[Lentera EPUB] Gagal membuka ZIP:', error); throw new BookFormatError(NOT_EPUB); }
+  const keys = Object.keys(rawEntries).filter(k => !k.endsWith('/'));
+  console.debug('[Lentera EPUB] Isi arsip:', keys);
+  const entries = tolerantEntries(rawEntries);
+  let opfPath = null;
+  const containerKey = keys.find(k => normPath(k) === 'meta-inf/container.xml') || keys.find(k => normPath(k).endsWith('container.xml'));
+  if (containerKey) {
+    try {
+      const container = xmlDoc(strFromU8(rawEntries[containerKey]), 'EPUB');
+      const fullPath = attr(first(container, 'rootfile'), 'full-path');
+      if (fullPath && entries[fullPath]) opfPath = keys.find(k => normPath(k) === normPath(fullPath)) || fullPath;
+      else console.warn('[Lentera EPUB] container.xml menunjuk OPF yang tidak ada:', fullPath);
+    } catch (error) { console.warn('[Lentera EPUB] container.xml rusak, mencari OPF langsung:', error); }
+  } else console.warn('[Lentera EPUB] container.xml tidak ditemukan, mencari berkas .opf langsung.');
+  if (!opfPath) opfPath = keys.filter(k => /\.opf$/i.test(k)).sort((a, b) => a.split('/').length - b.split('/').length)[0] || null;
+  if (!opfPath) {
+    console.error('[Lentera EPUB] Tidak ada container.xml maupun berkas .opf.');
+    if (!keys.some(k => /\.x?html?$/i.test(k))) throw new BookFormatError(NOT_EPUB);
+    return epubWithoutOpf(keys, entries);
+  }
+  console.debug('[Lentera EPUB] Memakai OPF:', opfPath);
   const opf = xmlDoc(strFromU8(entries[opfPath]), 'EPUB');
   const manifest = {};
   for (const item of elements(first(opf, 'manifest'), 'item')) {
     const id = attr(item, 'id');
     if (id) manifest[id] = { id, href: attr(item, 'href'), path: resolvePath(opfPath, attr(item, 'href')), type: attr(item, 'media-type'), properties: attr(item, 'properties') };
   }
-  const spine = elements(first(opf, 'spine'), 'itemref').map(ref => manifest[attr(ref, 'idref')]).filter(item => item && entries[item.path]);
+  let spine = elements(first(opf, 'spine'), 'itemref').map(ref => manifest[attr(ref, 'idref')]).filter(item => item && entries[item.path]);
+  if (!spine.length) { console.warn('[Lentera EPUB] Spine kosong, memakai berkas HTML dari manifest.'); spine = Object.values(manifest).filter(item => /html/.test(item.type) && !item.properties.includes('nav') && entries[item.path]); }
   if (!spine.length) throw new BookFormatError('EPUB tidak memiliki bab yang dapat dibaca.');
   const metadata = opfMetadata(opf);
   const coverItem = Object.values(manifest).find(item => item.properties.split(/\s+/).includes('cover-image'))
@@ -338,6 +369,17 @@ export function parseEpub(bytes) {
     if (ncxItem && entries[ncxItem.path]) toc = tocFromNcx(xmlDoc(strFromU8(entries[ncxItem.path]), 'Daftar isi EPUB'), ncxItem.path, chapterIndex);
   }
   return { ...metadata, cover, chapters, toc: toc.length ? toc : chapters.map((chapter, index) => ({ index, title: chapter.title })) };
+}
+
+function epubWithoutOpf(keys, entries) {
+  const files = keys.filter(k => /\.x?html?$/i.test(k) && !/(^|\/)(nav|toc)\.x?html?$/i.test(k)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const chapters = files.map((path, index) => {
+    const raw = strFromU8(entries[path]);
+    const heading = new DOMParser().parseFromString(raw, 'text/html').querySelector('h1,h2,h3,title')?.textContent.trim() || `Bab ${index + 1}`;
+    const html = sanitizeHtml(raw, source => { const p = resolvePath(path, source); return entries[p] && extensionType(p) ? dataUrl(entries[p], extensionType(p)) : null; });
+    return { title: heading, html, path };
+  });
+  return { title: '', author: '', cover: null, chapters, toc: chapters.map((c, index) => ({ index, title: c.title })) };
 }
 
 export async function importBook(file) {

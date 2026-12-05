@@ -63,6 +63,26 @@ describe('Format buku lokal', () => {
 
   it('memberikan error yang jelas untuk arsip EPUB rusak', () => {
     expect(() => parseEpub(new Uint8Array([1, 2, 3]))).toThrow(BookFormatError);
-    expect(() => parseEpub(new Uint8Array([1, 2, 3]))).toThrow('EPUB tidak dapat dibuka');
+    expect(() => parseEpub(new Uint8Array([1, 2, 3]))).toThrow('File ini bukan EPUB yang valid');
+  });
+
+  it('membaca EPUB tanpa container.xml standar lewat berkas .opf dan path beda huruf', () => {
+    const bytes = zipSync(Object.fromEntries([
+      xml('Book/Content.OPF', '<package><metadata xmlns:dc="dc"><dc:title>Kick Andy</dc:title><dc:creator>Andy F. Noya</dc:creator></metadata><manifest><item id="c1" href="Text/Ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>'),
+      xml('book/text/ch1.xhtml', '<html><body><h1>Satu</h1><p>Isi</p></body></html>'),
+    ]));
+    const result = parseEpub(bytes);
+    expect(result.title).toBe('Kick Andy');
+    expect(result.author).toBe('Andy F. Noya');
+    expect(result.chapters).toHaveLength(1);
+  });
+
+  it('memakai container.xml di folder lain dengan huruf besar', () => {
+    const bytes = zipSync(Object.fromEntries([
+      xml('x/meta-inf/CONTAINER.XML', '<container><rootfiles><rootfile full-path="OEBPS/p.opf"/></rootfiles></container>'),
+      xml('OEBPS/p.opf', '<package><metadata xmlns:dc="dc"><dc:title>Gutenberg</dc:title></metadata><manifest><item id="a" href="a.html" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>'),
+      xml('OEBPS/a.html', '<html><body><p>Halo</p></body></html>'),
+    ]));
+    expect(parseEpub(bytes).title).toBe('Gutenberg');
   });
 });
