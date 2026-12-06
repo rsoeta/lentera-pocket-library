@@ -714,7 +714,6 @@ function renderImageIntoCover(cov, src, book) {
   }
   cov.prepend(img);
 }
-$('#category-upload-btn')?.addEventListener('click', () => $('#file')?.click());
 function openBookMenuDialog(book) {
   const dlg = $('#book-menu-dialog');
   if (!dlg) {

@@ -149,4 +149,32 @@ describe('Floating Telegram iOS bottom navigation', () => {
     expect(appJs).toContain("$('#file')?.click()");
     expect(appJs).toContain("if (added && view !== 'shelf') switchView('shelf', { push: true })");
   });
+
+  it('menghapus tombol + Tambah buku di halaman Rak & state kosong, hanya menyisakan tombol + Tab Bar', async () => {
+    await import('../../public/shell.js');
+
+    const shelf = document.querySelector<HTMLElement>('#library-content')!;
+    expect(shelf).not.toBeNull();
+    expect(shelf.textContent).not.toContain('+ Tambah buku');
+    expect(shelf.textContent).not.toContain('+ Upload Buku');
+    expect(shelf.querySelector('#category-upload-btn')).toBeNull();
+    expect(shelf.querySelector('.tools label')).toBeNull();
+    expect(shelf.querySelector('.tools button')).toBeNull();
+    expect(shelf.querySelector<HTMLInputElement>('#search')).not.toBeNull();
+
+    const empty = shelf.querySelector<HTMLElement>('#empty')!;
+    expect(empty.querySelector('button, label, a')).toBeNull();
+    expect(empty.textContent).toContain('Belum ada buku');
+    expect(empty.textContent).toContain('Gunakan tombol + di bawah untuk tambah buku');
+
+    const catEmpty = shelf.querySelector<HTMLElement>('#category-empty')!;
+    expect(catEmpty.querySelector('button, label, a')).toBeNull();
+    expect(catEmpty.textContent).toContain('Gunakan tombol + di bawah untuk tambah buku');
+
+    const fileInput = document.querySelector<HTMLInputElement>('#file')!;
+    expect(fileInput).not.toBeNull();
+    expect(fileInput.type).toBe('file');
+    expect(fileInput.hidden).toBe(true);
+    expect(document.querySelector('#nav-add-book')).not.toBeNull();
+  });
 });
