@@ -1,7 +1,7 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
 import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
-import { enhanceCards, initMenuPill, initSmoothScroll, createReaderChrome } from './motion-ui.js';
+import { animatePaperSlide, createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initSmoothScroll } from './motion-ui.js';
 import { registerOffline } from './offline.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
@@ -300,7 +300,7 @@ function renderToc() {
     return button;
   }));
 }
-function showEpubChapter(index, keepPosition = false, hash = '') {
+function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dragX = 0) {
   if (!epubBook || !cur) return;
   const chapter = epubBook.chapters[index]; if (!chapter) return;
   const seq = openSeq;
@@ -309,8 +309,8 @@ function showEpubChapter(index, keepPosition = false, hash = '') {
   openedUnit(index);
   P.innerHTML = `<div class="chapter-kicker">Bab ${index + 1} dari ${epubBook.chapters.length}</div>${chapter.html}`;
   const nav = document.createElement('nav'); nav.className = 'chapter-nav'; nav.setAttribute('aria-label', 'Pindah bab');
-  const prev = document.createElement('button'); prev.className = 'btn'; prev.textContent = '← Bab sebelumnya'; prev.disabled = index === 0; prev.onclick = () => showEpubChapter(index - 1);
-  const next = document.createElement('button'); next.className = 'btn'; next.textContent = 'Bab berikutnya →'; next.disabled = index === epubBook.chapters.length - 1; next.onclick = () => showEpubChapter(index + 1);
+  const prev = document.createElement('button'); prev.className = 'btn'; prev.textContent = '← Bab sebelumnya'; prev.disabled = index === 0; prev.onclick = () => showEpubChapter(index - 1, false, '', -1);
+  const next = document.createElement('button'); next.className = 'btn'; next.textContent = 'Bab berikutnya →'; next.disabled = index === epubBook.chapters.length - 1; next.onclick = () => showEpubChapter(index + 1, false, '', 1);
   nav.append(prev, next); P.append(nav);
   const hasImg = !!P.querySelector('img');
   const bodyText = [...P.childNodes]
@@ -318,6 +318,7 @@ function showEpubChapter(index, keepPosition = false, hash = '') {
     .map(n => n.textContent || '').join('').trim();
   P.classList.toggle('cover-page', hasImg && bodyText.length <= 20);
   renderToc(); smoothScroll.resize();
+  if (turnDir) animatePaperSlide(P, turnDir, { startX: dragX });
   if (hash) {
     requestAnimationFrame(() => {
       if (seq !== openSeq || !cur || R.hidden) return;
@@ -373,6 +374,19 @@ P.addEventListener('keydown', e => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const link = e.target.closest?.('a[data-epub-chapter]');
   if (link && activateInternalLink(link)) e.preventDefault();
+});
+createPaperSwipe(P, {
+  getSheet: () => P,
+  isDisabled: () => R.hidden || cur?.type !== 'epub' || !epubBook || $('#toc-dialog').open,
+  canTurn: dir => Boolean(epubBook && cur && (dir === 1 ? (cur.chapter || 0) < epubBook.chapters.length - 1 : (cur.chapter || 0) > 0)),
+  onTurn: (dir, dragX) => { showEpubChapter((cur.chapter || 0) + dir, false, '', dir, dragX); },
+});
+document.addEventListener('keydown', e => {
+  if (R.hidden || cur?.type !== 'epub' || !epubBook || $('#toc-dialog').open) return;
+  if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+  const idx = cur.chapter || 0;
+  if (e.key === 'ArrowRight' && idx < epubBook.chapters.length - 1) { e.preventDefault(); showEpubChapter(idx + 1, false, '', 1); }
+  else if (e.key === 'ArrowLeft' && idx > 0) { e.preventDefault(); showEpubChapter(idx - 1, false, '', -1); }
 });
 $('#tocbtn').onclick = () => { if (epubBook) { readerChrome.hold(); renderToc(); $('#toc-dialog').showModal(); } };
 $('#toc-dialog').addEventListener('close', () => { if (!R.hidden) readerChrome.show(true); });

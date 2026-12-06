@@ -429,3 +429,221 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
   };
 }
 
+/**
+ * Mengelola gesture geser kertas (swipe horizontal) dan ketukan tepi kiri/kanan
+ * ala Google Play Books dengan perlindungan multi-touch (pinch zoom) & scroll vertikal.
+ */
+export function createPaperSwipe(targetEl, options = {}) {
+  if (!targetEl) return { cancel() {}, destroy() {} };
+
+  const {
+    getSheet = () => targetEl,
+    canTurn = () => false,
+    onTurn = () => {},
+    isDisabled = () => false,
+    ignoreSelector = 'a, button, input, select, textarea, label, .rbar, .rfoot, .pdf-toolbar, .chapter-nav, .reader-error',
+  } = options;
+
+  const activePointers = new Set();
+  let start = null;
+  let snapAnim = null;
+
+  function clearSheet(sheet) {
+    if (!sheet) return;
+    sheet.classList.remove('paper-dragging');
+    sheet.style.transform = '';
+  }
+
+  function snapBack(sheet) {
+    if (!sheet) return;
+    sheet.classList.remove('paper-dragging');
+    if (prefersReducedMotion() || !sheet.style.transform) {
+      sheet.style.transform = '';
+      return;
+    }
+    snapAnim?.stop?.();
+    try {
+      snapAnim = animate(sheet, { x: 0 }, { type: 'spring', stiffness: 420, damping: 34 });
+      Promise.resolve(snapAnim?.finished).then(() => {
+        if (!start?.locked) sheet.style.transform = '';
+      }).catch(() => { sheet.style.transform = ''; });
+    } catch {
+      sheet.style.transform = '';
+    }
+  }
+
+  function cancel() {
+    if (start) {
+      const sheet = getSheet();
+      start = null;
+      snapBack(sheet);
+    }
+  }
+
+  function onPointerDown(event) {
+    const pid = event.pointerId ?? 0;
+    activePointers.add(pid);
+    if (activePointers.size > 1 || isDisabled()) {
+      cancel();
+      return;
+    }
+    if ((event.button ?? 0) > 0 || event.isPrimary === false) return;
+    if (event.target?.closest?.(ignoreSelector)) return;
+    snapAnim?.stop?.();
+    start = {
+      id: pid,
+      x: event.clientX ?? 0,
+      y: event.clientY ?? 0,
+      time: Date.now(),
+      locked: null,
+      offset: 0,
+    };
+  }
+
+  function onPointerMove(event) {
+    const pid = event.pointerId ?? 0;
+    if (!start || start.id !== pid) return;
+    if (activePointers.size > 1 || isDisabled()) {
+      cancel();
+      return;
+    }
+    const x = event.clientX ?? 0;
+    const y = event.clientY ?? 0;
+    const dx = x - start.x;
+    const dy = y - start.y;
+
+    if (!start.locked) {
+      if (Math.hypot(dx, dy) < 12) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+        start.locked = 'x';
+      } else {
+        start.locked = 'y';
+        return;
+      }
+    }
+
+    if (start.locked === 'x') {
+      const dir = dx < 0 ? 1 : -1;
+      const allowed = Boolean(canTurn(dir));
+      const offset = allowed ? dx : dx * 0.22;
+      start.offset = offset;
+      const sheet = getSheet();
+      if (sheet) {
+        sheet.classList.add('paper-dragging');
+        sheet.style.transform = `translate3d(${offset}px, 0, 0)`;
+      }
+    }
+  }
+
+  function onPointerUp(event) {
+    const pid = event.pointerId ?? 0;
+    activePointers.delete(pid);
+    if (!start || start.id !== pid) return;
+
+    const current = start;
+    start = null;
+
+    if (isDisabled()) {
+      clearSheet(getSheet());
+      return;
+    }
+
+    const x = event.clientX ?? current.x;
+    const y = event.clientY ?? current.y;
+    const dx = x - current.x;
+    const dy = y - current.y;
+
+    if (current.locked === 'x') {
+      const sheet = getSheet();
+      const width = targetEl.clientWidth || window.innerWidth || 360;
+      const ratio = Math.abs(dx) / Math.max(1, width);
+      const velocity = Math.abs(dx) / Math.max(1, Date.now() - current.time);
+      const dir = dx < 0 ? 1 : -1;
+
+      if (canTurn(dir) && (ratio >= 0.2 || velocity >= 0.45)) {
+        sheet?.classList.remove('paper-dragging');
+        onTurn(dir, current.offset);
+      } else {
+        snapBack(sheet);
+      }
+      return;
+    }
+
+    if (!current.locked && Math.hypot(dx, dy) <= 10) {
+      if (window.getSelection?.()?.toString().trim()) return;
+      const w = window.innerWidth || targetEl.clientWidth || 0;
+      if (w <= 0) return;
+      if (x < w * 0.16 && canTurn(-1)) onTurn(-1, 0);
+      else if (x > w * 0.84 && canTurn(1)) onTurn(1, 0);
+    }
+  }
+
+  function onPointerCancel(event) {
+    activePointers.delete(event.pointerId ?? 0);
+    cancel();
+  }
+
+  targetEl.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerCancel);
+
+  return {
+    cancel,
+    destroy() {
+      snapAnim?.stop?.();
+      activePointers.clear();
+      clearSheet(getSheet());
+      targetEl.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    },
+  };
+}
+
+let activeSlideAnim = null;
+
+/**
+ * Animasi transisi kertas masuk untuk konten bab EPUB (mendukung efek geser kiri/kanan).
+ */
+export function animatePaperSlide(sheetEl, dir, { startX = 0, duration = 0.34, onDone } = {}) {
+  if (!sheetEl || !dir) {
+    onDone?.();
+    return;
+  }
+  activeSlideAnim?.stop?.();
+  sheetEl.classList.remove('paper-dragging', 'paper-turn-active', 'paper-shadow-left', 'paper-shadow-right');
+  if (prefersReducedMotion()) {
+    sheetEl.style.transform = '';
+    sheetEl.style.opacity = '';
+    onDone?.();
+    return;
+  }
+
+  const w = window.innerWidth || sheetEl.clientWidth || 360;
+  const fromX = dir > 0
+    ? Math.max(40, w * 0.85 + Math.min(0, startX))
+    : Math.min(-40, -w * 0.85 + Math.max(0, startX));
+
+  sheetEl.classList.add('paper-turn-active', dir > 0 ? 'paper-shadow-left' : 'paper-shadow-right');
+  const finish = () => {
+    sheetEl.classList.remove('paper-turn-active', 'paper-shadow-left', 'paper-shadow-right');
+    sheetEl.style.transform = '';
+    sheetEl.style.opacity = '';
+    onDone?.();
+  };
+
+  try {
+    activeSlideAnim = animate(
+      sheetEl,
+      { x: [fromX, 0], opacity: [0.85, 1] },
+      { duration, ease: [0.22, 1, 0.36, 1] },
+    );
+    Promise.resolve(activeSlideAnim?.finished).then(finish, finish);
+  } catch {
+    finish();
+  }
+}
+
+

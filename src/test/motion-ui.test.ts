@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createReaderChrome, enhanceCards, getStickyOffset, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
+import { createPaperSwipe, createReaderChrome, enhanceCards, getStickyOffset, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
 
 function mockRect(el: Element, rect: Partial<DOMRect>) {
   Object.defineProperty(el, 'getBoundingClientRect', {
@@ -240,5 +240,90 @@ describe('Motion & Lenis UI', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('mendukung geser kertas (swipe) untuk pindah halaman, batas rubber-band, multi-touch, scroll vertikal, dan tap tepi', () => {
+    function pointerEvt(type: string, x: number, y: number, pointerId = 1) {
+      const e = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperty(e, 'clientX', { value: x });
+      Object.defineProperty(e, 'clientY', { value: y });
+      Object.defineProperty(e, 'pointerId', { value: pointerId });
+      Object.defineProperty(e, 'button', { value: 0 });
+      return e;
+    }
+
+    const viewport = document.createElement('div');
+    const sheet = document.createElement('div');
+    viewport.append(sheet);
+    document.body.append(viewport);
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 400 });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 });
+
+    let page = 2;
+    const total = 3;
+    let disabled = false;
+    const turned: Array<{ dir: number; dragX: number }> = [];
+
+    const swipe = createPaperSwipe(viewport, {
+      getSheet: () => sheet,
+      isDisabled: () => disabled,
+      canTurn: dir => (dir === 1 ? page < total : page > 1),
+      onTurn: (dir, dragX) => {
+        turned.push({ dir, dragX });
+        page += dir;
+      },
+    });
+
+    // 1. Swipe left > 20% commits next page (dir = 1).
+    viewport.dispatchEvent(pointerEvt('pointerdown', 300, 300));
+    window.dispatchEvent(pointerEvt('pointermove', 200, 302));
+    expect(sheet.classList.contains('paper-dragging')).toBe(true);
+    window.dispatchEvent(pointerEvt('pointerup', 190, 302));
+    expect(turned).toEqual([{ dir: 1, dragX: -100 }]);
+    expect(page).toBe(3);
+
+    // 2. Boundary drag on last page (canTurn(1) === false) applies rubber-band damping and does not turn.
+    setReducedMotion(true);
+    viewport.dispatchEvent(pointerEvt('pointerdown', 300, 300));
+    window.dispatchEvent(pointerEvt('pointermove', 200, 300));
+    expect(sheet.style.transform).toContain('translate3d(-22px, 0, 0)');
+    window.dispatchEvent(pointerEvt('pointerup', 150, 300));
+    expect(turned).toHaveLength(1);
+    expect(sheet.style.transform).toBe('');
+
+    // 3. Vertical scroll gesture locks to Y and does not drag sheet horizontally.
+    viewport.dispatchEvent(pointerEvt('pointerdown', 200, 200));
+    window.dispatchEvent(pointerEvt('pointermove', 202, 260));
+    expect(sheet.classList.contains('paper-dragging')).toBe(false);
+    window.dispatchEvent(pointerEvt('pointerup', 202, 280));
+    expect(turned).toHaveLength(1);
+
+    // 4. Multi-touch (2 pointers, e.g. pinch zoom) cancels active swipe.
+    viewport.dispatchEvent(pointerEvt('pointerdown', 200, 300, 1));
+    window.dispatchEvent(pointerEvt('pointermove', 260, 300, 1));
+    viewport.dispatchEvent(pointerEvt('pointerdown', 240, 320, 2));
+    expect(sheet.classList.contains('paper-dragging')).toBe(false);
+    window.dispatchEvent(pointerEvt('pointerup', 350, 300, 1));
+    window.dispatchEvent(pointerEvt('pointerup', 240, 320, 2));
+    expect(turned).toHaveLength(1);
+
+    // 5. Left edge tap turns to previous page (dir = -1), center tap does nothing.
+    viewport.dispatchEvent(pointerEvt('pointerdown', 20, 300));
+    window.dispatchEvent(pointerEvt('pointerup', 20, 300));
+    expect(turned).toHaveLength(2);
+    expect(turned[1]).toEqual({ dir: -1, dragX: 0 });
+    expect(page).toBe(2);
+
+    viewport.dispatchEvent(pointerEvt('pointerdown', 200, 300));
+    window.dispatchEvent(pointerEvt('pointerup', 200, 300));
+    expect(turned).toHaveLength(2);
+
+    // 6. isDisabled() blocks swipe and edge tap.
+    disabled = true;
+    viewport.dispatchEvent(pointerEvt('pointerdown', 20, 300));
+    window.dispatchEvent(pointerEvt('pointerup', 20, 300));
+    expect(turned).toHaveLength(2);
+
+    swipe.destroy();
   });
 });

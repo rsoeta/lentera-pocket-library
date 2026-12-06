@@ -28,3 +28,18 @@ export function createReaderChrome(
   suppressScroll(ms?: number): void;
   destroy(): void;
 };
+export function createPaperSwipe(
+  targetEl: Element | null,
+  options?: {
+    getSheet?: () => HTMLElement | null;
+    canTurn?: (dir: 1 | -1) => boolean;
+    onTurn?: (dir: 1 | -1, dragX: number) => void;
+    isDisabled?: () => boolean;
+    ignoreSelector?: string;
+  },
+): { cancel(): void; destroy(): void };
+export function animatePaperSlide(
+  sheetEl: HTMLElement | null,
+  dir: 1 | -1 | 0,
+  options?: { startX?: number; duration?: number; onDone?: () => void },
+): void;

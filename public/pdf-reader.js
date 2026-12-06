@@ -1,4 +1,6 @@
 import Panzoom from './vendor/panzoom.js';
+import { animate } from './vendor/motion.mjs';
+import { createPaperSwipe, prefersReducedMotion } from './motion-ui.js';
 
 // Migrate older scroll-based progress only when no exact page has been saved.
 export function savedPdfPage(book, total) {
@@ -13,14 +15,19 @@ export function createPdfReader(container, doc, book, onPage, onError) {
   container.replaceChildren();
   const viewport = document.createElement('div'); viewport.className = 'pdf-viewport';
   viewport.setAttribute('aria-label', 'Halaman PDF');
-  const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img'); viewport.append(canvas);
+  const stage = document.createElement('div'); stage.className = 'pdf-stage';
+  const veil = document.createElement('div'); veil.className = 'paper-veil'; veil.setAttribute('aria-hidden', 'true');
+  const ghost = document.createElement('img'); ghost.className = 'paper-ghost'; ghost.alt = ''; ghost.setAttribute('aria-hidden', 'true'); ghost.hidden = true;
+  const sheet = document.createElement('div'); sheet.className = 'pdf-sheet';
+  const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img');
+  sheet.append(canvas); stage.append(veil, ghost, sheet); viewport.append(stage);
   const loading = document.createElement('div'); loading.className = 'pdf-loading'; loading.setAttribute('role', 'status');
   const toolbar = document.createElement('nav'); toolbar.className = 'pdf-toolbar'; toolbar.setAttribute('aria-label', 'Navigasi PDF');
   function button(label, text, action, className = 'icon') {
     const el = document.createElement('button'); el.className = className; el.setAttribute('aria-label', label); el.title = label; el.textContent = text; el.onclick = action; return el;
   }
-  const prev = button('Halaman sebelumnya', '←', () => show(page - 1).catch(onError), 'btn pdf-turn');
-  const next = button('Halaman berikutnya', '→', () => show(page + 1).catch(onError), 'btn pdf-turn');
+  const prev = button('Halaman sebelumnya', '←', () => turn(page - 1, -1).catch(onError), 'btn pdf-turn');
+  const next = button('Halaman berikutnya', '→', () => turn(page + 1, 1).catch(onError), 'btn pdf-turn');
   const tools = document.createElement('div'); tools.className = 'pdf-zoom-tools';
   const zoomLabel = document.createElement('output'); zoomLabel.textContent = '100%'; zoomLabel.setAttribute('aria-label', 'Pembesaran PDF');
   function zoomBy(factor) {
@@ -39,14 +46,63 @@ export function createPdfReader(container, doc, book, onPage, onError) {
   };
   viewport.addEventListener('wheel', wheel, { passive: false });
   let page = savedPdfPage(book, doc.numPages), sequence = 0, renderTask, disposed = false;
-  let size = '';
-  async function show(target, save = true) {
+  let size = '', loadingTimer = null, turnAnims = [];
+  function stopTurnAnims() {
+    for (const anim of turnAnims) { try { anim?.stop?.(); } catch {} }
+    turnAnims = [];
+    ghost.hidden = true; ghost.removeAttribute('src');
+    ghost.classList.remove('under', 'paper-shadow-right', 'paper-shadow-left');
+    ghost.style.transform = '';
+    sheet.classList.remove('paper-dragging', 'paper-shadow-right', 'paper-shadow-left');
+    sheet.style.transform = ''; sheet.style.zIndex = '';
+    veil.style.opacity = '0';
+  }
+  async function turn(target, dir, startX = 0) {
+    if (disposed) return;
+    target = Math.max(1, Math.min(doc.numPages, target));
+    if (target === page) {
+      sheet.classList.remove('paper-dragging');
+      sheet.style.transform = '';
+      return;
+    }
+    let ghostSrc = '';
+    if (!prefersReducedMotion() && canvas.width > 0 && canvas.style.visibility !== 'hidden') {
+      try { ghostSrc = canvas.toDataURL('image/jpeg', 0.82); } catch {}
+    }
+    return show(target, true, { dir, startX, ghostSrc });
+  }
+  async function show(target, save = true, transition = null) {
     if (disposed) return;
     target = Math.max(1, Math.min(doc.numPages, target));
     const token = ++sequence;
     renderTask?.cancel();
+    clearTimeout(loadingTimer);
+    stopTurnAnims();
+    const dir = transition?.dir || 0;
+    const startX = transition?.startX || 0;
+    const ghostSrc = transition?.ghostSrc || '';
+    if (ghostSrc && dir) {
+      ghost.src = ghostSrc;
+      ghost.classList.toggle('under', dir < 0);
+      ghost.hidden = false;
+      if (dir > 0) {
+        ghost.classList.add('paper-shadow-right');
+        ghost.style.transform = `translate3d(${startX}px, 0, 0)`;
+      } else {
+        ghost.style.transform = 'translate3d(0, 0, 0)';
+      }
+      sheet.style.transform = '';
+    }
     prev.disabled = next.disabled = true; viewport.setAttribute('aria-busy', 'true');
-    loading.hidden = false; loading.textContent = `Memuat halaman ${target}…`; canvas.style.visibility = 'hidden';
+    if (ghostSrc) {
+      loading.hidden = true;
+      loadingTimer = setTimeout(() => {
+        if (!disposed && token === sequence) { loading.hidden = false; loading.textContent = `Memuat halaman ${target}…`; }
+      }, 250);
+    } else {
+      loading.hidden = false; loading.textContent = `Memuat halaman ${target}…`;
+    }
+    canvas.style.visibility = 'hidden';
     try {
       const pdfPage = await doc.getPage(target);
       if (disposed || token !== sequence) return;
@@ -65,21 +121,61 @@ export function createPdfReader(container, doc, book, onPage, onError) {
       page = target; canvas.setAttribute('aria-label', `Halaman ${page} dari ${doc.numPages}`);
       panzoom.reset({ animate: false }); canvas.style.visibility = 'visible';
       if (save) onPage(page, doc.numPages);
+      if (ghostSrc && dir && !prefersReducedMotion()) {
+        const vw = viewport.clientWidth || window.innerWidth || 360;
+        const ease = [0.22, 1, 0.36, 1];
+        if (dir > 0) {
+          sheet.style.zIndex = '1';
+          const a1 = animate(ghost, { x: [startX, -vw] }, { duration: 0.34, ease });
+          const a2 = animate(sheet, { scale: [0.97, 1] }, { duration: 0.34, ease });
+          const a3 = animate(veil, { opacity: [0.38, 0] }, { duration: 0.34, ease });
+          turnAnims = [a1, a2, a3];
+          Promise.all(turnAnims.map(a => a?.finished)).then(() => { if (token === sequence) stopTurnAnims(); }).catch(() => { if (token === sequence) stopTurnAnims(); });
+        } else {
+          const fromX = startX > 0 ? startX - vw : -vw;
+          sheet.style.zIndex = '3';
+          sheet.classList.add('paper-shadow-right');
+          const a1 = animate(sheet, { x: [fromX, 0] }, { duration: 0.34, ease });
+          const a2 = animate(ghost, { scale: [1, 0.97] }, { duration: 0.34, ease });
+          const a3 = animate(veil, { opacity: [0, 0.34] }, { duration: 0.34, ease });
+          turnAnims = [a1, a2, a3];
+          Promise.all(turnAnims.map(a => a?.finished)).then(() => { if (token === sequence) stopTurnAnims(); }).catch(() => { if (token === sequence) stopTurnAnims(); });
+        }
+      } else {
+        stopTurnAnims();
+      }
     } catch (error) {
       if (disposed || token !== sequence || error?.name === 'RenderingCancelledException') return;
+      stopTurnAnims();
       throw error;
     } finally {
+      clearTimeout(loadingTimer);
       if (!disposed && token === sequence) {
         loading.hidden = true; viewport.setAttribute('aria-busy', 'false'); prev.disabled = page === 1; next.disabled = page === doc.numPages;
       }
     }
   }
+  const swipe = createPaperSwipe(viewport, {
+    getSheet: () => sheet,
+    isDisabled: () => disposed || panzoom.getScale() > 1.02,
+    canTurn: dir => (dir === 1 ? page < doc.numPages : page > 1),
+    onTurn: (dir, dragX) => { turn(page + dir, dir, dragX).catch(onError); },
+  });
+  const onKeyDown = e => {
+    if (disposed || panzoom.getScale() > 1.02) return;
+    if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (document.querySelector('#toc-dialog[open]')) return;
+    if (e.key === 'ArrowRight' && page < doc.numPages) { e.preventDefault(); turn(page + 1, 1).catch(onError); }
+    else if (e.key === 'ArrowLeft' && page > 1) { e.preventDefault(); turn(page - 1, -1).catch(onError); }
+  };
+  document.addEventListener('keydown', onKeyDown);
   const resize = new ResizeObserver(() => {
     const nextSize = `${viewport.clientWidth}:${viewport.clientHeight}`;
     if (nextSize !== size) { const wasSized = !!size; size = nextSize; if (wasSized) show(page, false).catch(onError); }
   });
   resize.observe(viewport);
   return { show, get page() { return page; }, get total() { return doc.numPages; }, destroy() {
-    disposed = true; sequence++; renderTask?.cancel(); resize.disconnect(); viewport.removeEventListener('wheel', wheel); panzoom.destroy(); doc.destroy();
+    disposed = true; sequence++; clearTimeout(loadingTimer); stopTurnAnims(); swipe.destroy(); document.removeEventListener('keydown', onKeyDown);
+    renderTask?.cancel(); resize.disconnect(); viewport.removeEventListener('wheel', wheel); panzoom.destroy(); doc.destroy();
   } };
 }
