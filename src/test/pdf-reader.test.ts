@@ -199,7 +199,7 @@ describe('Posisi halaman PDF', () => {
     }
   });
 
-  it('menampilkan animasi True Page Curl 3D interaktif (hanya 1 canvas), efek lipatan > 30 derajat, ambang 30%, dan tombol Prev/Next', async () => {
+  it('menampilkan Cylindrical Curl 24 strip (hanya 1 canvas, teks datar tidak gepeng), highlight, shadow, dan tombol Prev/Next', async () => {
     const fx = setupPdfFixture();
     let nowMs = 10_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
@@ -209,11 +209,15 @@ describe('Posisi halaman PDF', () => {
 
       const sheet = fx.pageEl.querySelector('.pdf-sheet') as HTMLElement;
       const under = fx.pageEl.querySelector('.pdf-under') as HTMLImageElement;
-      const drop = fx.pageEl.querySelector('.pdf-curl-drop') as HTMLElement;
-      const crease = fx.pageEl.querySelector('.pdf-curl-crease') as HTMLElement;
-      const curlBack = fx.pageEl.querySelector('.pdf-curl-back') as HTMLElement;
+      const cylinder = fx.pageEl.querySelector('.curl-cylinder') as HTMLElement;
+      const strips = fx.pageEl.querySelectorAll('.curl-strip');
+      const backStrips = fx.pageEl.querySelectorAll('.curl-strip.back-strip');
+      const foldedBack = fx.pageEl.querySelector('.curl-folded-back') as HTMLElement;
+      const highlight = fx.pageEl.querySelector('.curl-highlight') as HTMLElement;
+      const shadow = fx.pageEl.querySelector('.curl-shadow') as HTMLElement;
       expect(under).not.toBeNull();
-      expect(curlBack).not.toBeNull();
+      expect(strips).toHaveLength(24);
+      expect(backStrips).toHaveLength(12);
 
       const tEvt = (type: string, touches: Array<{ clientX: number; clientY: number }>, changed?: Array<{ clientX: number; clientY: number }>) => {
         const e = new Event(type, { bubbles: true, cancelable: true });
@@ -224,49 +228,49 @@ describe('Posisi halaman PDF', () => {
         return e;
       };
 
-      // Geser lambat < 30% lebar layar (80px dari 400px -> angle 18° <= 30°): tidak pakai translateX, curl-back belum muncul, lepas -> kembali ke halaman 1
+      // Geser lambat < 30% lebar layar (80px dari 400px selama 600ms): bagian datar tetap tanpa scaleX/skewX/rotateY, 24 strip membentuk silinder
       fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 300, clientY: 400 }]));
       nowMs += 300;
       fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 220, clientY: 400 }]));
-      expect(sheet.style.transformOrigin).toBe('right center');
-      expect(sheet.style.transform).toContain('rotateY(-18.00deg)');
-      expect(sheet.style.transform).not.toContain('translate');
-      expect(sheet.style.clipPath).toContain('inset(0 20.00% 0 0)');
-      expect(Number(crease.style.opacity)).toBeGreaterThan(0);
-      expect(Number(drop.style.opacity)).toBeGreaterThan(0);
-      expect(curlBack.style.opacity).toBe('0');
+      expect(sheet.style.transform).toBe('');
+      expect(sheet.style.clipPath).toContain('inset(0 ');
+      expect(cylinder.classList.contains('active')).toBe(true);
+      expect((strips[0] as HTMLElement).style.transform).toContain('rotateY(');
+      expect((strips[11] as HTMLElement).style.transform).toContain('rotateY(');
+      expect((strips[23] as HTMLElement).style.transform).toContain('rotateY(');
+      expect(Number(highlight.style.opacity)).toBeGreaterThan(0);
+      expect(Number(highlight.style.opacity)).toBeLessThanOrEqual(0.6);
+      expect(Number(shadow.style.opacity)).toBeGreaterThan(0);
 
       nowMs += 300;
       fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 220, clientY: 400 }]));
-      await vi.waitFor(() => expect(sheet.style.transform).toBe(''), { timeout: 1500 });
+      await vi.waitFor(() => expect(cylinder.classList.contains('active')).toBe(false), { timeout: 1500 });
       expect(fx.pdf.page).toBe(1);
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
 
-      // Geser lambat > 30% lebar layar (160px dari 400px -> angle 36° > 30°): sisi belakang kertas #E8E0D0 tampil, dilepas -> animasi 350ms lalu pindah ke halaman 2
+      // Geser lambat > 30% lebar layar (240px dari 400px selama 600ms): sisi belakang #EDE6D6 tampil di kiri, lalu selesai ke halaman 2
       nowMs += 500;
-      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 320, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 340, clientY: 400 }]));
       nowMs += 300;
-      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 160, clientY: 400 }]));
-      expect(sheet.style.transform).toContain('rotateY(-36.00deg)');
-      expect(Number(curlBack.style.opacity)).toBeGreaterThan(0);
-      expect(parseInt(curlBack.style.width, 10)).toBeGreaterThan(0);
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 100, clientY: 400 }]));
+      expect(Number(foldedBack.style.opacity)).toBeGreaterThan(0);
+      expect(parseFloat(foldedBack.style.width)).toBeGreaterThan(0);
 
       nowMs += 300;
-      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 160, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 100, clientY: 400 }]));
       await vi.waitFor(() => expect(fx.pdf.page).toBe(2), { timeout: 1500 });
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
 
-      // Tombol Next dan Prev juga menjalankan animasi curl 0 -> 90 derajat secara otomatis sebelum ganti halaman
+      // Tombol Next dan Prev menjalankan curl silinder 24 strip sebelum pindah halaman
       const nextBtn = fx.pageEl.querySelector('button[aria-label="Halaman berikutnya"]') as HTMLButtonElement;
       const prevBtn = fx.pageEl.querySelector('button[aria-label="Halaman sebelumnya"]') as HTMLButtonElement;
       nextBtn.click();
-      await vi.waitFor(() => expect(sheet.style.transform).toContain('rotateY(-'), { timeout: 1000 });
+      await vi.waitFor(() => expect(cylinder.classList.contains('active')).toBe(true), { timeout: 1000 });
       expect(under.hidden).toBe(false);
       await vi.waitFor(() => expect(fx.pdf.page).toBe(3), { timeout: 1500 });
 
       prevBtn.click();
-      await vi.waitFor(() => expect(sheet.style.transform).toContain('rotateY('), { timeout: 1000 });
-      expect(sheet.style.transformOrigin).toBe('left center');
+      await vi.waitFor(() => expect(cylinder.classList.contains('active')).toBe(true), { timeout: 1000 });
       expect(under.hidden).toBe(false);
       await vi.waitFor(() => expect(fx.pdf.page).toBe(2), { timeout: 1500 });
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
