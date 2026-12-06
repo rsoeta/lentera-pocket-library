@@ -310,11 +310,88 @@ function tolerantEntries(raw) {
   for (const key of Object.keys(raw)) if (!key.endsWith('/')) index.set(normPath(key), key);
   return new Proxy(raw, { get: (t, k) => typeof k !== 'string' ? t[k] : (k in t ? t[k] : t[index.get(normPath(k))]) });
 }
-export function parseEpub(bytes) {
-  const u8 = new Uint8Array(bytes);
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script'); s.src = src; s.onload = resolve;
+    s.onerror = () => reject(new Error(`Gagal memuat ${src}`)); document.head.append(s);
+  });
+}
+let epubLibsPromise;
+// JSZip & epub.js disimpan lokal di /vendor dan ikut di-cache service worker, jadi tetap offline.
+function epubLibs() {
+  epubLibsPromise ??= (async () => {
+    if (!globalThis.JSZip) await loadScript('/vendor/jszip.min.js');
+    if (!globalThis.ePub && !globalThis.LENTERA_SKIP_EPUBJS) await loadScript('/vendor/epub.min.js');
+    return { JSZip: globalThis.JSZip, ePub: globalThis.LENTERA_SKIP_EPUBJS ? null : globalThis.ePub };
+  })();
+  epubLibsPromise.catch(() => { epubLibsPromise = null; });
+  return epubLibsPromise;
+}
+const withTimeout = (promise, ms, label) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} melebihi ${ms / 1000} detik`)), ms))]);
+
+async function parseWithEpubjs(ePub, buffer) {
+  const book = ePub(buffer);
+  try {
+    await withTimeout(book.ready, 20000, 'epub.js book.ready');
+    const zip = book.archive.zip;
+    const files = new Map();
+    zip.forEach((path, file) => { if (!file.dir) files.set(normPath(path), file); });
+    const bytesOf = async path => { const f = files.get(normPath(path)); return f ? f.async('uint8array') : null; };
+    const meta = book.metadata || book.packaging?.metadata || {};
+    const chapters = [], spineToChapter = new Map();
+    for (const section of book.spine.spineItems) {
+        const path = normPath(section.url || section.href);
+      const raw = await bytesOf(path);
+      if (!raw) { console.warn('[Lentera EPUB] Bab spine tidak ada di arsip:', section.url); continue; }
+      const text = strFromU8(raw);
+      const parsed = new DOMParser().parseFromString(text, 'text/html');
+      const images = new Map();
+      for (const img of parsed.querySelectorAll('img[src]')) {
+        const p = resolvePath(path, img.getAttribute('src'));
+        const data = await bytesOf(p);
+        if (data) images.set(normPath(p), dataUrl(data, extensionType(p)));
+      }
+      const heading = parsed.querySelector('h1,h2,h3,title')?.textContent.trim() || `Bab ${chapters.length + 1}`;
+      spineToChapter.set(section.index, chapters.length);
+      chapters.push({ title: heading, path, html: sanitizeHtml(text, src => images.get(normPath(resolvePath(path, src))) || null) });
+    }
+    const toc = [];
+    const walk = items => { for (const item of items || []) {
+      const section = book.spine.get(item.href); const index = spineToChapter.get(section?.index);
+      const title = (item.label || '').trim().replace(/\s+/g, ' ');
+      if (index != null && title && !toc.some(t => t.index === index)) toc.push({ index, title });
+      walk(item.subitems);
+    } };
+    walk(book.navigation?.toc);
+    toc.sort((a, b) => a.index - b.index);
+    let cover = null;
+    if (book.cover) { const data = await bytesOf(book.cover); if (data) cover = dataUrl(data, extensionType(book.cover)); }
+    return { title: (meta.title || '').trim(), author: (meta.creator || '').trim(), cover, chapters, toc: toc.length ? toc : chapters.map((c, index) => ({ index, title: c.title })) };
+  } finally { try { book.destroy(); } catch {} }
+}
+
+// Membaca EPUB dari ArrayBuffer (bukan teks): epub.js dulu, lalu JSZip + OPF sebagai cadangan.
+export async function parseEpub(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (u8.length < 4 || u8[0] !== 0x50 || u8[1] !== 0x4b) { console.error('[Lentera EPUB] Bukan arsip ZIP, byte awal:', [...u8.slice(0, 4)]); throw new BookFormatError(NOT_EPUB); }
-  let rawEntries;
-  try { rawEntries = unzipSync(u8); } catch (error) { console.error('[Lentera EPUB] Gagal membuka ZIP:', error); throw new BookFormatError(NOT_EPUB); }
+  const buffer = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  const { JSZip, ePub } = await epubLibs();
+  if (ePub) {
+    try {
+      const result = await parseWithEpubjs(ePub, buffer.slice(0));
+      if (result.chapters.length) { console.debug('[Lentera EPUB] Dibuka dengan epub.js:', result.title, result.chapters.length, 'bab'); return result; }
+      console.warn('[Lentera EPUB] epub.js tidak menemukan bab, mencoba JSZip.');
+    } catch (error) { console.error('[Lentera EPUB] epub.js gagal, mencoba JSZip:', error); }
+  }
+  let rawEntries = {};
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    for (const file of Object.values(zip.files)) if (!file.dir) rawEntries[file.name] = await file.async('uint8array');
+  } catch (error) { console.error('[Lentera EPUB] JSZip gagal membuka arsip:', error); throw new BookFormatError(NOT_EPUB); }
+  return epubFromEntries(rawEntries);
+}
+
+function epubFromEntries(rawEntries) {
   const keys = Object.keys(rawEntries).filter(k => !k.endsWith('/'));
   console.debug('[Lentera EPUB] Isi arsip:', keys);
   const entries = tolerantEntries(rawEntries);
@@ -390,7 +467,7 @@ export async function importBook(file) {
   if (type === 'txt') return { type, title, data: await file.text() };
   if (type === 'epub') {
     const bytes = await file.arrayBuffer();
-    const parsed = parseEpub(bytes);
+    const parsed = await parseEpub(bytes);
     return { type, title: parsed.title || title, author: parsed.author, cover: parsed.cover, data: new Blob([bytes], { type: 'application/epub+zip' }) };
   }
   if (type === 'docx') {

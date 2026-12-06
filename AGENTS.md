@@ -31,5 +31,5 @@ use the editor.
 
 ## Lentera
 - The app is vanilla HTML/CSS/JS in public/ (index.html, app.js, style.css, manifest.json, sw.js); the React "/" route only redirects to /index.html. Why: user required vanilla files.
-- Format parsing lives in public/formats.js; PDF uses pdf.js and EPUB/DOCX ZIP parsing uses fflate from public/vendor so every reader works offline. Bump CACHE in sw.js when shell files change.
+- Format parsing lives in public/formats.js; PDF uses pdf.js, EPUB uses vendored epub.js with JSZip fallback (user required these libs), DOCX uses fflate, all from public/vendor so every reader works offline. Bump CACHE in sw.js when shell files change.
 - sw.js registration is skipped in Lovable preview/iframe hosts to avoid stale previews.
