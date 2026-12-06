@@ -289,16 +289,22 @@ describe('Mode baca Landscape Lentera', () => {
     );
 
     const viewport = pageEl.querySelector('.pdf-viewport') as HTMLElement;
-    const flipHost = pageEl.querySelector('.pdf-flip-host') as HTMLElement;
+    const scrollView = pageEl.querySelector('.pdf-scroll-view') as HTMLElement;
+    const scrollCanvas = pageEl.querySelector('.pdf-scroll-canvas') as HTMLCanvasElement;
     const zoomOut = pageEl.querySelector('output[aria-label="Pembesaran PDF"]') as HTMLOutputElement;
     const zoomInBtn = pageEl.querySelector('button[aria-label="Perbesar halaman"]') as HTMLButtonElement;
+    const zoomOutBtn = pageEl.querySelector('button[aria-label="Perkecil halaman"]') as HTMLButtonElement;
     const resetZoomBtn = pageEl.querySelector('button[aria-label="Pas ukuran layar"]') as HTMLButtonElement;
-    Object.defineProperty(viewport, 'clientWidth', { configurable: true, get: () => vpWidth });
-    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => vpHeight });
-    Object.defineProperty(viewport, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => ({ left: 0, top: 0, width: vpWidth, height: vpHeight, right: vpWidth, bottom: vpHeight, x: 0, y: 0, toJSON: () => ({}) }),
-    });
+    const nextBtn = pageEl.querySelector('button[aria-label="Halaman berikutnya"]') as HTMLButtonElement;
+    const prevBtn = pageEl.querySelector('button[aria-label="Halaman sebelumnya"]') as HTMLButtonElement;
+    for (const el of [viewport, scrollView]) {
+      Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => vpWidth });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => vpHeight });
+      Object.defineProperty(el, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ left: 0, top: 0, width: vpWidth, height: vpHeight, right: vpWidth, bottom: vpHeight, x: 0, y: 0, toJSON: () => ({}) }),
+      });
+    }
 
     try {
       await pdf.show(27);
@@ -306,9 +312,10 @@ describe('Mode baca Landscape Lentera', () => {
       expect(pdf.twoPage).toBe(false);
       expect(pdf.fitMode).toBe('page');
       expect(reader.classList.contains('pdf-fit-width-mode')).toBe(false);
-      expect(viewport.classList.contains('pdf-fit-width')).toBe(false);
+      expect(viewport.hidden).toBe(false);
+      expect(scrollView.hidden).toBe(true);
 
-      // Putar portrait -> landscape (844x390), cek mode [Pas] (2 halaman) dan [Lebar] (1 halaman full width)
+      // Putar portrait -> landscape (844x390), cek mode [Pas] (2 halaman) dan [Lebar] (1 halaman full width native scroll)
       for (let cycle = 0; cycle < 2; cycle++) {
         isLand = true;
         vpWidth = 844;
@@ -320,13 +327,15 @@ describe('Mode baca Landscape Lentera', () => {
         expect(pdf.fitMode).toBe('page');
         expect(pdf.displayPages).toEqual([27, 28]);
         expect(reader.classList.contains('pdf-fit-width-mode')).toBe(false);
-        expect(viewport.classList.contains('pdf-fit-width')).toBe(false);
+        expect(viewport.hidden).toBe(false);
+        expect(scrollView.hidden).toBe(true);
         expect(viewport.classList.contains('pdf-two-page')).toBe(true);
+        expect(pageEl.querySelector('.stf__canvas')).not.toBeNull();
         const sharp = pageEl.querySelector('.pdf-sharp-canvas') as HTMLCanvasElement;
         expect(sharp.hidden).toBe(false);
         expect(mockCtx.drawImage).toHaveBeenCalledTimes(2);
 
-        // Pindah [Pas] -> [Lebar]: tetap halaman 27, jadi 1 halaman lebar penuh + scrollable
+        // Pindah [Pas] -> [Lebar]: tetap halaman 27, 1 halaman lebar penuh, StPageFlip nonaktif, scrollable
         mockCtx.drawImage.mockClear();
         await pdf.setFitMode('width');
         expect(pdf.fitMode).toBe('width');
@@ -334,34 +343,56 @@ describe('Mode baca Landscape Lentera', () => {
         expect(pdf.page).toBe(27);
         expect(pdf.displayPages).toEqual([27]);
         expect(reader.classList.contains('pdf-fit-width-mode')).toBe(true);
-        expect(viewport.classList.contains('pdf-fit-width')).toBe(true);
-        expect(viewport.classList.contains('pdf-two-page')).toBe(false);
-        expect(flipHost.style.width).toBe('844px');
-        expect(sharp.hidden).toBe(false);
+        expect(viewport.hidden).toBe(true);
+        expect(scrollView.hidden).toBe(false);
+        expect(pageEl.querySelector('.stf__canvas')).toBeNull();
+        expect(scrollCanvas.style.width).toBe('844px');
+        expect(scrollCanvas.style.height).toBe('1266px');
 
-        // Zoom 100% -> 125% -> 150% di mode [Lebar], lalu reset ke 100%
+        // Zoom 100% -> 125% -> 150%, turun ke 100%, tidak pernah negatif
         expect(zoomOut.textContent).toBe('100%');
         zoomInBtn.click();
         expect(zoomOut.textContent).toBe('125%');
-        expect(flipHost.style.width).toBe(`${Math.round(844 * 1.25)}px`);
-        expect(viewport.classList.contains('pdf-zoomed')).toBe(true);
+        expect(scrollCanvas.style.width).toBe(`${Math.round(844 * 1.25)}px`);
+        expect(scrollView.classList.contains('pdf-zoomed')).toBe(true);
 
         zoomInBtn.click();
         expect(zoomOut.textContent).toBe('150%');
-        expect(flipHost.style.width).toBe(`${Math.round(844 * 1.5)}px`);
+        expect(scrollCanvas.style.width).toBe(`${Math.round(844 * 1.5)}px`);
 
+        zoomOutBtn.click();
+        expect(zoomOut.textContent).toBe('125%');
+        zoomOutBtn.click();
+        expect(zoomOut.textContent).toBe('100%');
+        zoomOutBtn.click();
+        expect(zoomOut.textContent).toBe('100%');
+
+        zoomInBtn.click();
         resetZoomBtn.click();
         expect(zoomOut.textContent).toBe('100%');
-        expect(flipHost.style.width).toBe('844px');
-        expect(viewport.classList.contains('pdf-zoomed')).toBe(false);
+        expect(scrollCanvas.style.width).toBe('844px');
+        expect(scrollView.classList.contains('pdf-zoomed')).toBe(false);
 
-        // Pindah kembali [Lebar] -> [Pas] tetap di spread [27, 28]
+        // Navigasi Next/Prev di mode [Lebar]: Hal. 27 -> 28 -> 27
+        mockDoc.getPage.mockClear();
+        expect(nextBtn.disabled).toBe(false);
+        expect(pdf.fitMode).toBe('width');
+        nextBtn.click();
+        await vi.waitFor(() => expect(mockDoc.getPage).toHaveBeenCalledWith(28), { timeout: 2000 });
+        await vi.waitFor(() => expect(pdf.page).toBe(28), { timeout: 2000 });
+        prevBtn.click();
+        await vi.waitFor(() => expect(pdf.page).toBe(27), { timeout: 2000 });
+
+        // Pindah kembali [Lebar] -> [Pas] tetap di spread [27, 28] dengan StPageFlip aktif kembali
         await pdf.setFitMode('page');
         expect(pdf.fitMode).toBe('page');
         expect(pdf.twoPage).toBe(true);
         expect(pdf.page).toBe(27);
         expect(pdf.displayPages).toEqual([27, 28]);
         expect(reader.classList.contains('pdf-fit-width-mode')).toBe(false);
+        expect(viewport.hidden).toBe(false);
+        expect(scrollView.hidden).toBe(true);
+        expect(pageEl.querySelector('.stf__canvas')).not.toBeNull();
 
         // Putar kembali landscape -> portrait
         isLand = false;

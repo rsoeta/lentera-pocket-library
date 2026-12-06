@@ -26,6 +26,13 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   const flipBook = document.createElement('div'); flipBook.className = 'pdf-flip-book';
   flipHost.append(flipBook); stage.append(flipHost); viewport.append(stage);
 
+  const scrollView = document.createElement('div'); scrollView.className = 'pdf-scroll-view';
+  scrollView.setAttribute('aria-label', 'Halaman PDF (Lebar)');
+  scrollView.hidden = true;
+  const scrollInner = document.createElement('div'); scrollInner.className = 'pdf-scroll-inner';
+  const scrollCanvas = document.createElement('canvas'); scrollCanvas.className = 'pdf-scroll-canvas';
+  scrollInner.append(scrollCanvas); scrollView.append(scrollInner);
+
   const loading = document.createElement('div'); loading.className = 'pdf-loading'; loading.setAttribute('role', 'status');
   const toolbar = document.createElement('nav'); toolbar.className = 'pdf-toolbar'; toolbar.setAttribute('aria-label', 'Navigasi PDF');
   function button(label, text, action, className = 'icon') {
@@ -59,6 +66,8 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   let windowSeq = 0;
   let sharpPage = 0;
   let sharpSeq = 0;
+  let scrollRenderSeq = 0;
+  let scrollRenderTask = null;
 
   function getActiveZoom() {
     return layout?.fitMode === 'width' ? widthZoom : panzoom.getScale();
@@ -118,6 +127,11 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     if (disposed) return;
     if (dir === 'prev') {
       if (!canFlip('prev')) return;
+      if (layout?.fitMode === 'width') {
+        widthZoom = 1;
+        show(page - 1, true).catch(onError);
+        return;
+      }
       resetZoom(false);
       if (layout?.scrollable) { viewport.scrollTop = 0; viewport.scrollLeft = 0; }
       if (pageFlip && origFlipPrev) {
@@ -130,6 +144,11 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       }
     } else if (dir === 'next') {
       if (!canFlip('next')) return;
+      if (layout?.fitMode === 'width') {
+        widthZoom = 1;
+        show(page + 1, true).catch(onError);
+        return;
+      }
       resetZoom(false);
       if (layout?.scrollable) { viewport.scrollTop = 0; viewport.scrollLeft = 0; }
       if (pageFlip && origFlipNext) {
@@ -151,53 +170,44 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   function applyWidthZoom(nextScale) {
     if (disposed || layout?.fitMode !== 'width' || bookW <= 0 || bookH <= 0) return;
     const clamped = Math.max(1, Math.min(4, Math.round(nextScale * 100) / 100));
-    const vw = viewport.clientWidth || totalBookW || bookW;
-    const vh = viewport.clientHeight || bookH;
-    const prevScrollW = Math.max(vw, flipHost.offsetWidth || Math.round(bookW * widthZoom));
-    const prevScrollH = Math.max(vh, flipHost.offsetHeight || Math.round(bookH * widthZoom));
-    const cxRatio = prevScrollW > 0 ? (viewport.scrollLeft + vw / 2) / prevScrollW : 0.5;
-    const cyRatio = prevScrollH > 0 ? (viewport.scrollTop + vh / 2) / prevScrollH : 0;
+    const vw = scrollView.clientWidth || totalBookW || bookW;
+    const vh = scrollView.clientHeight || bookH;
+    const prevScrollW = Math.max(vw, scrollCanvas.offsetWidth || Math.round(bookW * widthZoom));
+    const prevScrollH = Math.max(vh, scrollCanvas.offsetHeight || Math.round(bookH * widthZoom));
+    const cxRatio = prevScrollW > 0 ? (scrollView.scrollLeft + vw / 2) / prevScrollW : 0.5;
+    const cyRatio = prevScrollH > 0 ? (scrollView.scrollTop + vh / 2) / prevScrollH : 0;
 
     widthZoom = clamped;
     const scaledW = Math.max(120, Math.round(bookW * widthZoom));
     const scaledH = Math.max(160, Math.round(bookH * widthZoom));
-    flipHost.style.width = `${scaledW}px`;
-    flipHost.style.height = `${scaledH}px`;
-    flipBook.style.width = `${scaledW}px`;
-    flipBook.style.height = `${scaledH}px`;
-    sharpCanvas.style.width = `${scaledW}px`;
-    sharpCanvas.style.height = `${scaledH}px`;
+    scrollCanvas.style.width = `${scaledW}px`;
+    scrollCanvas.style.height = `${scaledH}px`;
     zoomLabel.textContent = `${Math.round(widthZoom * 100)}%`;
-    viewport.classList.toggle('pdf-zoomed', widthZoom > 1.02);
+    scrollView.classList.toggle('pdf-zoomed', widthZoom > 1.02);
 
     if (widthZoom <= 1.02) {
-      viewport.scrollLeft = 0;
+      scrollView.scrollLeft = 0;
     } else {
-      viewport.scrollLeft = Math.max(0, Math.round(cxRatio * scaledW - vw / 2));
+      scrollView.scrollLeft = Math.max(0, Math.round(cxRatio * scaledW - vw / 2));
     }
-    viewport.scrollTop = Math.max(0, Math.round(cyRatio * scaledH - vh / 2));
-    if (flipState === 'read' && !dragActive) {
-      void renderSharpPage(page);
-    }
+    scrollView.scrollTop = Math.max(0, Math.round(cyRatio * scaledH - vh / 2));
+    void renderScrollPage(page);
   }
   function resetZoom(rerender = true) {
-    panzoom.reset({ animate: false });
     if (layout?.fitMode === 'width') {
       const changed = widthZoom !== 1;
       widthZoom = 1;
       if (bookW > 0 && bookH > 0) {
-        flipHost.style.width = `${bookW}px`;
-        flipHost.style.height = `${bookH}px`;
-        flipBook.style.width = `${bookW}px`;
-        flipBook.style.height = `${bookH}px`;
-        sharpCanvas.style.width = `${bookW}px`;
-        sharpCanvas.style.height = `${bookH}px`;
+        scrollCanvas.style.width = `${bookW}px`;
+        scrollCanvas.style.height = `${bookH}px`;
       }
-      viewport.scrollLeft = 0;
+      scrollView.scrollLeft = 0;
       zoomLabel.textContent = '100%';
-      viewport.classList.remove('pdf-zoomed');
-      if (rerender && changed && flipState === 'read' && !dragActive) void renderSharpPage(page);
+      scrollView.classList.remove('pdf-zoomed');
+      if (rerender && changed) void renderScrollPage(page);
+      return;
     }
+    panzoom.reset({ animate: false });
   }
   function zoomBy(factor) {
     if (layout?.fitMode === 'width') {
@@ -213,7 +223,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   tools.append(button('Perkecil halaman', '−', () => zoomBy(1 / 1.25)), zoomLabel,
     button('Perbesar halaman', '+', () => zoomBy(1.25)), button('Pas ukuran layar', '↔', () => resetZoom(true)), toggleBtn);
   toolbar.append(prev, tools, next);
-  container.append(viewport, loading, toolbar);
+  container.append(viewport, scrollView, loading, toolbar);
 
   const panzoom = Panzoom(flipHost, {
     minScale: 1,
@@ -238,6 +248,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   canvasListener();
   function canvasListener() {
     flipHost.addEventListener('panzoomchange', () => {
+      if (layout?.fitMode === 'width') return;
       const scale = panzoom.getScale();
       zoomLabel.textContent = `${Math.round(scale * 100)}%`;
       viewport.classList.toggle('pdf-zoomed', scale > 1.02);
@@ -245,18 +256,20 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   }
 
   const wheel = e => {
-    if (layout?.fitMode === 'width') {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientHeight : 1);
-      applyWidthZoom(widthZoom * Math.exp(-delta * .0015));
-      return;
-    }
+    if (layout?.fitMode === 'width') return;
     e.preventDefault();
     const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientHeight : 1);
     panzoom.zoomToPoint(panzoom.getScale() * Math.exp(-delta * .0015), e);
   };
   viewport.addEventListener('wheel', wheel, { passive: false });
+
+  const scrollWheel = e => {
+    if (layout?.fitMode !== 'width' || (!e.ctrlKey && !e.metaKey)) return;
+    e.preventDefault();
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scrollView.clientHeight : 1);
+    applyWidthZoom(widthZoom * Math.exp(-delta * .0015));
+  };
+  scrollView.addEventListener('wheel', scrollWheel, { passive: false });
 
   function updateFlipSlot(pageNum, src) {
     if (disposed || !pageFlip) return;
@@ -491,9 +504,12 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     const resolvedFit = userFitMode ?? (landscapeNow ? 'width' : 'page');
     const isWidthMode = resolvedFit === 'width';
     readerEl?.classList.toggle('pdf-fit-width-mode', isWidthMode);
+    viewport.hidden = isWidthMode;
+    scrollView.hidden = !isWidthMode;
     viewport.classList.toggle('pdf-fit-width', isWidthMode);
-    const vw = viewport.clientWidth || window.innerWidth || Math.round(natural.width) || 360;
-    const vh = viewport.clientHeight || window.innerHeight || Math.round(natural.height) || 640;
+    const measureEl = isWidthMode ? scrollView : viewport;
+    const vw = measureEl.clientWidth || viewport.clientWidth || window.innerWidth || Math.round(natural.width) || 360;
+    const vh = measureEl.clientHeight || viewport.clientHeight || window.innerHeight || Math.round(natural.height) || 640;
     layout = computePdfLayout({
       viewportWidth: vw,
       viewportHeight: vh,
@@ -508,16 +524,51 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     bookH = layout.pageH;
     totalBookW = layout.totalW;
     layoutSig = `${vw}:${vh}:${landscapeNow ? 1 : 0}:${layout.fitMode}:${layout.twoPage ? 2 : 1}`;
+    zoomLabel.textContent = '100%';
+    viewport.classList.remove('pdf-zoomed');
+    scrollView.classList.remove('pdf-zoomed');
+
+    if (isWidthMode) {
+      destroyPageFlip();
+      scrollCanvas.style.width = `${bookW}px`;
+      scrollCanvas.style.height = `${bookH}px`;
+      return;
+    }
+
     flipHost.style.width = `${layout.totalW}px`;
     flipHost.style.height = `${layout.totalH}px`;
     flipBook.style.width = `${layout.totalW}px`;
     flipBook.style.height = `${layout.totalH}px`;
-    zoomLabel.textContent = '100%';
-    viewport.classList.remove('pdf-zoomed');
     viewport.classList.toggle('pdf-two-page', layout.twoPage);
     viewport.classList.toggle('pdf-scrollable', layout.scrollable);
+    panzoom.setOptions?.({ disablePan: false, disableZoom: false });
     panzoom.reset({ animate: false });
-    panzoom.setOptions?.({ disablePan: isWidthMode, disableZoom: isWidthMode });
+  }
+
+  async function renderScrollPage(pageNum) {
+    const token = ++scrollRenderSeq;
+    try { scrollRenderTask?.cancel?.(); } catch {}
+    scrollRenderTask = null;
+    try {
+      const pdfPage = await doc.getPage(pageNum);
+      if (disposed || token !== scrollRenderSeq || pageNum !== page || layout?.fitMode !== 'width') return;
+      const natural = pdfPage.getViewport({ scale: 1 });
+      const targetW = Math.max(120, Math.round((bookW || natural.width) * widthZoom));
+      const targetH = Math.max(160, Math.round((bookH || natural.height) * widthZoom));
+      const fit = targetW / Math.max(1, natural.width);
+      const density = sharpScale(natural, fit, 4096);
+      const vp = pdfPage.getViewport({ scale: fit * density });
+      scrollCanvas.width = Math.max(1, Math.ceil(vp.width));
+      scrollCanvas.height = Math.max(1, Math.ceil(vp.height));
+      scrollCanvas.style.width = `${targetW}px`;
+      scrollCanvas.style.height = `${targetH}px`;
+      const ctx = scrollCanvas.getContext('2d');
+      if (!ctx) return;
+      const task = pdfPage.render({ canvasContext: ctx, viewport: vp });
+      scrollRenderTask = task;
+      await task.promise;
+      if (scrollRenderTask === task) scrollRenderTask = null;
+    } catch {}
   }
 
   function destroyPageFlip() {
@@ -614,6 +665,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     const token = ++initSequence;
     prev.disabled = next.disabled = true;
     viewport.setAttribute('aria-busy', 'true');
+    scrollView.setAttribute('aria-busy', 'true');
     loading.hidden = false;
     loading.textContent = `Memuat halaman ${target}…`;
     try {
@@ -623,6 +675,17 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       computeBookDimensions(natural);
       page = target;
       if (save) anchorPage = target;
+      if (layout?.fitMode === 'width') {
+        scrollView.scrollTop = 0;
+        scrollView.scrollLeft = 0;
+        await renderScrollPage(target);
+        if (disposed || token !== initSequence) return;
+        updateToolbarButtons();
+        if (save) onPage(page, doc.numPages);
+        options.onLayoutChange?.(getLayoutSnapshot());
+        return;
+      }
+
       sharpPage = 0;
       sharpCanvas.hidden = true;
       await renderSharpPage(target);
@@ -656,6 +719,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       if (!disposed && token === initSequence) {
         loading.hidden = true;
         viewport.setAttribute('aria-busy', 'false');
+        scrollView.setAttribute('aria-busy', 'false');
         updateToolbarButtons();
       }
     }
@@ -880,6 +944,67 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerCancel);
 
+  let scrollTap = null;
+  let scrollLastTouchAt = 0;
+  function handleScrollViewTap(clientX, clientY) {
+    if (disposed || widthZoom > 1.02 || layout?.fitMode !== 'width') return;
+    if (window.getSelection?.()?.toString().trim()) return;
+    const rect = scrollView.getBoundingClientRect?.() || { left: 0, width: 0 };
+    const w = rect.width || scrollView.clientWidth || window.innerWidth || 0;
+    const x = rect.width > 0 ? clientX - rect.left : clientX;
+    const landscapeNow = Boolean(isLandscapeFn());
+    const leftZone = landscapeNow ? 0.28 : LEFT_ZONE;
+    const rightZone = landscapeNow ? 0.72 : RIGHT_ZONE;
+    if (w > 0 && x < w * leftZone) {
+      if (canFlip('prev')) triggerFlip('prev');
+      return;
+    }
+    if (w > 0 && x > w * rightZone) {
+      if (canFlip('next')) triggerFlip('next');
+      return;
+    }
+    onToggleChrome?.();
+  }
+  const onScrollTouchStart = e => {
+    scrollLastTouchAt = Date.now();
+    const touches = e.touches || [];
+    if (disposed || touches.length > 1 || e.target?.closest?.(IGNORE_SELECTOR)) { scrollTap = null; return; }
+    const t = touches[0];
+    if (!t) return;
+    scrollTap = { x: t.clientX ?? 0, y: t.clientY ?? 0, top: scrollView.scrollTop || 0, left: scrollView.scrollLeft || 0, pointer: false };
+  };
+  const onScrollTouchEnd = e => {
+    scrollLastTouchAt = Date.now();
+    if (!scrollTap || scrollTap.pointer || (e.touches?.length || 0) > 0) { scrollTap = null; return; }
+    const g = scrollTap;
+    scrollTap = null;
+    const t = e.changedTouches?.[0];
+    const x = t?.clientX ?? g.x;
+    const y = t?.clientY ?? g.y;
+    if (Math.abs((scrollView.scrollTop || 0) - g.top) <= 6 && Math.abs((scrollView.scrollLeft || 0) - g.left) <= 6 && Math.hypot(x - g.x, y - g.y) <= 12) {
+      handleScrollViewTap(x, y);
+    }
+  };
+  const onScrollPointerDown = e => {
+    if (e.pointerType === 'touch' || Date.now() - scrollLastTouchAt < 450) return;
+    if (disposed || e.isPrimary === false || (e.button ?? 0) > 0 || e.target?.closest?.(IGNORE_SELECTOR)) { scrollTap = null; return; }
+    scrollTap = { x: e.clientX ?? 0, y: e.clientY ?? 0, top: scrollView.scrollTop || 0, left: scrollView.scrollLeft || 0, pointer: true };
+  };
+  const onScrollPointerUp = e => {
+    if (!scrollTap || !scrollTap.pointer) return;
+    const g = scrollTap;
+    scrollTap = null;
+    const x = e.clientX ?? g.x;
+    const y = e.clientY ?? g.y;
+    if (Math.abs((scrollView.scrollTop || 0) - g.top) <= 6 && Math.abs((scrollView.scrollLeft || 0) - g.left) <= 6 && Math.hypot(x - g.x, y - g.y) <= 12) {
+      handleScrollViewTap(x, y);
+    }
+  };
+  scrollView.addEventListener('touchstart', onScrollTouchStart, { passive: true });
+  scrollView.addEventListener('touchend', onScrollTouchEnd, { passive: true });
+  scrollView.addEventListener('pointerdown', onScrollPointerDown);
+  scrollView.addEventListener('pointerup', onScrollPointerUp);
+
   const onKeyDown = e => {
     if (disposed || getActiveZoom() > 1.02) return;
     if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
@@ -892,12 +1017,17 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   async function rebuildCurrentLayout(targetPage = anchorPage) {
     if (disposed) return;
     sharpPage = 0;
+    scrollRenderSeq++;
+    try { scrollRenderTask?.cancel?.(); } catch {}
+    scrollRenderTask = null;
     renderedPages.clear();
     renderJobs.clear();
     pageImages.fill(placeholderUrl);
     destroyPageFlip();
     viewport.scrollTop = 0;
     viewport.scrollLeft = 0;
+    scrollView.scrollTop = 0;
+    scrollView.scrollLeft = 0;
     await show(targetPage, false);
   }
 
@@ -920,8 +1050,9 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   }
 
   const resize = new ResizeObserver(() => {
-    const w = viewport.clientWidth;
-    const h = viewport.clientHeight;
+    const activeEl = layout?.fitMode === 'width' ? scrollView : viewport;
+    const w = activeEl.clientWidth;
+    const h = activeEl.clientHeight;
     if (w < 100 || h < 100) return;
     const nextSize = `${w}:${h}`;
     if (nextSize !== size) {
@@ -940,6 +1071,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     }
   });
   resize.observe(viewport);
+  resize.observe(scrollView);
 
   return {
     show,
@@ -958,6 +1090,9 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       initSequence++;
       windowSeq++;
       sharpSeq++;
+      scrollRenderSeq++;
+      try { scrollRenderTask?.cancel?.(); } catch {}
+      scrollRenderTask = null;
       dragActive = false;
       sharpPage = 0;
       renderedPages.clear();
@@ -971,6 +1106,11 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      scrollView.removeEventListener('touchstart', onScrollTouchStart);
+      scrollView.removeEventListener('touchend', onScrollTouchEnd);
+      scrollView.removeEventListener('pointerdown', onScrollPointerDown);
+      scrollView.removeEventListener('pointerup', onScrollPointerUp);
+      scrollView.removeEventListener('wheel', scrollWheel);
       document.removeEventListener('keydown', onKeyDown);
       resize.disconnect();
       viewport.removeEventListener('wheel', wheel);
