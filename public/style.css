@@ -117,21 +117,15 @@ html[data-theme="light"] #reader .rbar h2,#reader.light .rbar h2{text-shadow:non
 #reader.pdf-reading[hidden]{display:none}
 .page.pdf{position:relative;white-space:normal;padding:0;width:100%;height:100dvh;max-width:none;margin:0;display:block}
 .pdf-viewport{position:fixed;inset:0;z-index:1;width:100%;height:100dvh;overflow:hidden;touch-action:none;overscroll-behavior:contain;background:var(--rbg)}
-.pdf-stage{position:relative;width:100%;height:100%;overflow:hidden;background:var(--rbg);perspective:1200px}
-.pdf-sheet{position:relative;z-index:2;width:100%;height:100%;background:var(--rbg);will-change:transform;backface-visibility:hidden;-webkit-backface-visibility:hidden}
-.paper-under{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:contain;background:var(--rbg);pointer-events:none}
-#reader.night .paper-under,#reader.night .curl-front img{filter:invert(1)}
-.paper-veil{position:absolute;inset:0;z-index:3;background:#000;opacity:0;pointer-events:none;will-change:opacity}
-.curl-leaf{position:absolute;inset:0;z-index:4;width:100%;height:100%;transform-style:preserve-3d;transform-origin:left center;pointer-events:none;will-change:transform}
-.curl-front,.curl-back{position:absolute;inset:0;width:100%;height:100%;backface-visibility:hidden;-webkit-backface-visibility:hidden;will-change:transform}
-.curl-front{background:var(--rbg);overflow:hidden}
-.curl-front img{width:100%;height:100%;object-fit:contain;display:block;background:var(--rbg)}
-.curl-crease{position:absolute;inset:0;pointer-events:none;opacity:0}
-.curl-back{transform:rotateY(180deg);background:linear-gradient(105deg,#cfcbc2 0%,#e5e2db 38%,#d5d1c8 72%,#b9b4aa 100%);box-shadow:inset 22px 0 38px rgba(0,0,0,.28),inset -8px 0 18px rgba(0,0,0,.18)}
-#reader.night .curl-back{background:linear-gradient(105deg,#2a2722 0%,#3a3630 40%,#26231e 100%)}
-.curl-peel{position:absolute;right:0;bottom:0;z-index:5;width:0;height:100%;pointer-events:none;opacity:0;will-change:transform,opacity;backface-visibility:hidden;-webkit-backface-visibility:hidden;background:linear-gradient(125deg,#e4e1da 0%,#d1cdc4 48%,#b4afa5 82%,#9b968c 100%);box-shadow:-12px -6px 26px rgba(0,0,0,.45),inset 10px 0 18px rgba(255,255,255,.35);clip-path:polygon(100% 0,100% 100%,0 100%)}
-.curl-peel.from-left{right:auto;left:0;background:linear-gradient(235deg,#e4e1da 0%,#d1cdc4 48%,#b4afa5 82%,#9b968c 100%);box-shadow:12px -6px 26px rgba(0,0,0,.45),inset -10px 0 18px rgba(255,255,255,.35);clip-path:polygon(0 0,0 100%,100% 100%)}
-#reader.night .curl-peel{background:linear-gradient(125deg,#3d3932 0%,#2d2a24 55%,#1f1c18 100%)}
+.pdf-stage{position:relative;width:100%;height:100%;overflow:hidden;background:var(--rbg);perspective:1500px}
+.pdf-under{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:contain;background:var(--rbg);pointer-events:none}
+#reader.night .pdf-under{filter:invert(1)}
+.pdf-curl-drop{position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;will-change:opacity}
+.pdf-sheet{position:relative;z-index:3;width:100%;height:100%;background:var(--rbg);transform-style:preserve-3d;will-change:transform,clip-path;backface-visibility:visible;-webkit-backface-visibility:visible}
+.pdf-curl-back{position:absolute;top:0;bottom:0;z-index:4;width:0;pointer-events:none;opacity:0;background-color:#E8E0D0;background-image:linear-gradient(to left,#cfc5b3 0%,#E8E0D0 38%,#f2ece0 65%,#d6cdbc 100%);backface-visibility:visible;-webkit-backface-visibility:visible;will-change:transform,opacity,width;box-shadow:-10px 0 24px rgba(0,0,0,.35)}
+.pdf-curl-back.from-left{background-image:linear-gradient(to right,#cfc5b3 0%,#E8E0D0 38%,#f2ece0 65%,#d6cdbc 100%);box-shadow:10px 0 24px rgba(0,0,0,.35)}
+.pdf-curl-crease{position:absolute;top:0;bottom:0;z-index:5;width:54px;pointer-events:none;opacity:0;will-change:left,opacity;background:linear-gradient(to left,rgba(0,0,0,0) 0%,rgba(0,0,0,.44) 48%,rgba(0,0,0,.64) 64%,rgba(0,0,0,0) 100%)}
+.pdf-curl-crease.from-left{background:linear-gradient(to right,rgba(0,0,0,0) 0%,rgba(0,0,0,.44) 48%,rgba(0,0,0,.64) 64%,rgba(0,0,0,0) 100%)}
 .epub-paper-stage{position:fixed;inset:0;z-index:8;overflow:hidden;pointer-events:none;background:transparent}
 .epub-paper-ghost{position:absolute;inset:0;z-index:3;overflow:hidden;background:var(--rbg);will-change:transform}
 .epub-paper-ghost.under{z-index:1}

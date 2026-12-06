@@ -199,7 +199,7 @@ describe('Posisi halaman PDF', () => {
     }
   });
 
-  it('menampilkan animasi Page Curl 3D interaktif (hanya 1 canvas), ambang 30% saat geser lambat, serta curl di tombol Prev/Next', async () => {
+  it('menampilkan animasi True Page Curl 3D interaktif (hanya 1 canvas), efek lipatan > 30 derajat, ambang 30%, dan tombol Prev/Next', async () => {
     const fx = setupPdfFixture();
     let nowMs = 10_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
@@ -208,10 +208,11 @@ describe('Posisi halaman PDF', () => {
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
 
       const sheet = fx.pageEl.querySelector('.pdf-sheet') as HTMLElement;
-      const peel = fx.pageEl.querySelector('.curl-peel') as HTMLElement;
-      const curlLeaf = fx.pageEl.querySelector('.curl-leaf') as HTMLElement;
-      const curlBack = fx.pageEl.querySelector('.curl-back') as HTMLElement;
-      expect(curlLeaf).not.toBeNull();
+      const under = fx.pageEl.querySelector('.pdf-under') as HTMLImageElement;
+      const drop = fx.pageEl.querySelector('.pdf-curl-drop') as HTMLElement;
+      const crease = fx.pageEl.querySelector('.pdf-curl-crease') as HTMLElement;
+      const curlBack = fx.pageEl.querySelector('.pdf-curl-back') as HTMLElement;
+      expect(under).not.toBeNull();
       expect(curlBack).not.toBeNull();
 
       const tEvt = (type: string, touches: Array<{ clientX: number; clientY: number }>, changed?: Array<{ clientX: number; clientY: number }>) => {
@@ -223,42 +224,51 @@ describe('Posisi halaman PDF', () => {
         return e;
       };
 
-      // Geser lambat < 30% lebar layar (80px dari 400px selama 600ms): visual curl aktif real-time, saat dilepas kembali ke halaman 1
+      // Geser lambat < 30% lebar layar (80px dari 400px -> angle 18° <= 30°): tidak pakai translateX, curl-back belum muncul, lepas -> kembali ke halaman 1
       fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 300, clientY: 400 }]));
       nowMs += 300;
       fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 220, clientY: 400 }]));
-      expect(sheet.style.transform).toContain('perspective(1200px) rotateY(');
-      expect(Number(peel.style.opacity)).toBeGreaterThan(0);
+      expect(sheet.style.transformOrigin).toBe('right center');
+      expect(sheet.style.transform).toContain('rotateY(-18.00deg)');
+      expect(sheet.style.transform).not.toContain('translate');
+      expect(sheet.style.clipPath).toContain('inset(0 20.00% 0 0)');
+      expect(Number(crease.style.opacity)).toBeGreaterThan(0);
+      expect(Number(drop.style.opacity)).toBeGreaterThan(0);
+      expect(curlBack.style.opacity).toBe('0');
 
       nowMs += 300;
       fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 220, clientY: 400 }]));
+      await vi.waitFor(() => expect(sheet.style.transform).toBe(''), { timeout: 1500 });
       expect(fx.pdf.page).toBe(1);
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
 
-      // Geser lambat > 30% lebar layar (140px dari 400px selama 600ms): menyelesaikan lipatan ke halaman 2
+      // Geser lambat > 30% lebar layar (160px dari 400px -> angle 36° > 30°): sisi belakang kertas #E8E0D0 tampil, dilepas -> animasi 350ms lalu pindah ke halaman 2
       nowMs += 500;
       fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 320, clientY: 400 }]));
       nowMs += 300;
-      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 180, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 160, clientY: 400 }]));
+      expect(sheet.style.transform).toContain('rotateY(-36.00deg)');
+      expect(Number(curlBack.style.opacity)).toBeGreaterThan(0);
+      expect(parseInt(curlBack.style.width, 10)).toBeGreaterThan(0);
+
       nowMs += 300;
-      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 180, clientY: 400 }]));
-      await vi.waitFor(() => expect(fx.pdf.page).toBe(2));
-      expect(curlLeaf.hidden).toBe(false);
-      expect(curlLeaf.style.transform).toContain('perspective(1200px) rotateY(');
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 160, clientY: 400 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2), { timeout: 1500 });
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
 
-      // Tombol Next dan Prev juga menjalankan animasi Page Curl 3D
+      // Tombol Next dan Prev juga menjalankan animasi curl 0 -> 90 derajat secara otomatis sebelum ganti halaman
       const nextBtn = fx.pageEl.querySelector('button[aria-label="Halaman berikutnya"]') as HTMLButtonElement;
       const prevBtn = fx.pageEl.querySelector('button[aria-label="Halaman sebelumnya"]') as HTMLButtonElement;
       nextBtn.click();
-      await vi.waitFor(() => expect(fx.pdf.page).toBe(3));
-      expect(curlLeaf.hidden).toBe(false);
-      expect(curlLeaf.style.transform).toContain('perspective(1200px) rotateY(');
+      await vi.waitFor(() => expect(sheet.style.transform).toContain('rotateY(-'), { timeout: 1000 });
+      expect(under.hidden).toBe(false);
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(3), { timeout: 1500 });
 
       prevBtn.click();
-      await vi.waitFor(() => expect(fx.pdf.page).toBe(2));
-      expect(curlLeaf.hidden).toBe(false);
-      expect(curlLeaf.style.transform).toContain('perspective(1200px) rotateY(');
+      await vi.waitFor(() => expect(sheet.style.transform).toContain('rotateY('), { timeout: 1000 });
+      expect(sheet.style.transformOrigin).toBe('left center');
+      expect(under.hidden).toBe(false);
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2), { timeout: 1500 });
       expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
     } finally {
       nowSpy.mockRestore();

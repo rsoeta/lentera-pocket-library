@@ -15,26 +15,41 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   const viewport = document.createElement('div'); viewport.className = 'pdf-viewport';
   viewport.setAttribute('aria-label', 'Halaman PDF');
   const stage = document.createElement('div'); stage.className = 'pdf-stage';
-  const underImg = document.createElement('img'); underImg.className = 'paper-under'; underImg.alt = ''; underImg.setAttribute('aria-hidden', 'true'); underImg.hidden = true;
-  const veil = document.createElement('div'); veil.className = 'paper-veil'; veil.setAttribute('aria-hidden', 'true');
+
+  // Layer BAWAH = halaman berikutnya/sebelumnya sebagai snapshot ringan, diam di bawah.
+  const underImg = document.createElement('img');
+  underImg.className = 'pdf-under';
+  underImg.alt = '';
+  underImg.setAttribute('aria-hidden', 'true');
+  underImg.hidden = true;
+
+  const dropShadow = document.createElement('div');
+  dropShadow.className = 'pdf-curl-drop';
+  dropShadow.setAttribute('aria-hidden', 'true');
+
+  // Layer ATAS = halaman aktif dengan satu canvas pdf.js yang dilipat dengan rotateY + clip-path.
   const sheet = document.createElement('div'); sheet.className = 'pdf-sheet';
   const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img');
-  const curlLeaf = document.createElement('div'); curlLeaf.className = 'curl-leaf'; curlLeaf.setAttribute('aria-hidden', 'true'); curlLeaf.hidden = true;
-  const curlFront = document.createElement('div'); curlFront.className = 'curl-front';
-  const curlFrontImg = document.createElement('img'); curlFrontImg.alt = '';
-  const curlCrease = document.createElement('div'); curlCrease.className = 'curl-crease';
-  curlFront.append(curlFrontImg, curlCrease);
-  const curlBack = document.createElement('div'); curlBack.className = 'curl-back';
-  curlLeaf.append(curlFront, curlBack);
-  const curlPeel = document.createElement('div'); curlPeel.className = 'curl-peel'; curlPeel.setAttribute('aria-hidden', 'true');
-  sheet.append(canvas); stage.append(underImg, veil, sheet, curlLeaf, curlPeel); viewport.append(stage);
+  sheet.append(canvas);
+
+  const curlBack = document.createElement('div');
+  curlBack.className = 'pdf-curl-back';
+  curlBack.setAttribute('aria-hidden', 'true');
+
+  const curlCrease = document.createElement('div');
+  curlCrease.className = 'pdf-curl-crease';
+  curlCrease.setAttribute('aria-hidden', 'true');
+
+  stage.append(underImg, dropShadow, sheet, curlBack, curlCrease);
+  viewport.append(stage);
+
   const loading = document.createElement('div'); loading.className = 'pdf-loading'; loading.setAttribute('role', 'status');
   const toolbar = document.createElement('nav'); toolbar.className = 'pdf-toolbar'; toolbar.setAttribute('aria-label', 'Navigasi PDF');
   function button(label, text, action, className = 'icon') {
     const el = document.createElement('button'); el.className = className; el.setAttribute('aria-label', label); el.title = label; el.textContent = text; el.onclick = action; return el;
   }
-  const prev = button('Halaman sebelumnya', '←', () => turn(page - 1, -1).catch(onError), 'btn pdf-turn');
-  const next = button('Halaman berikutnya', '→', () => turn(page + 1, 1).catch(onError), 'btn pdf-turn');
+  const prev = button('Halaman sebelumnya', '←', () => turn(page - 1, -1, 0, BUTTON_DURATION).catch(onError), 'btn pdf-turn');
+  const next = button('Halaman berikutnya', '→', () => turn(page + 1, 1, 0, BUTTON_DURATION).catch(onError), 'btn pdf-turn');
   const tools = document.createElement('div'); tools.className = 'pdf-zoom-tools';
   const zoomLabel = document.createElement('output'); zoomLabel.textContent = '100%'; zoomLabel.setAttribute('aria-label', 'Pembesaran PDF');
   function zoomBy(factor) {
@@ -66,117 +81,270 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     panzoom.zoomToPoint(panzoom.getScale() * Math.exp(-delta * .0015), e);
   };
   viewport.addEventListener('wheel', wheel, { passive: false });
-  let page = savedPdfPage(book, doc.numPages), sequence = 0, renderTask, disposed = false;
-  let size = '', loadingTimer = null, turnAnims = [];
-  const CURL_DURATION = 300;
+
+  let page = savedPdfPage(book, doc.numPages), sequence = 0, turnToken = 0, renderTask, disposed = false;
+  let size = '', loadingTimer = null, prewarmTimer = null, activeTweenStop = null, underTarget = 0;
+  const snapshotCache = new Map();
+  const snapshotJobs = new Map();
+
+  const COMMIT_DURATION = 350;
+  const REVERT_DURATION = 250;
+  const BUTTON_DURATION = 400;
   const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
 
-  function tweenCurl(from, to, durationMs, onFrame, onDone) {
-    let rafId = 0;
-    let cancelled = false;
-    const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    const started = now();
-    onFrame(from);
-    if (prefersReducedMotion() || durationMs <= 0) {
-      onFrame(to);
-      onDone?.();
-      return () => { cancelled = true; };
+  function setSnapshot(pageNum, src) {
+    if (!src) return;
+    if (snapshotCache.has(pageNum)) snapshotCache.delete(pageNum);
+    snapshotCache.set(pageNum, src);
+    while (snapshotCache.size > 4) {
+      const oldest = snapshotCache.keys().next().value;
+      if (oldest === undefined) break;
+      snapshotCache.delete(oldest);
     }
-    const tick = () => {
-      if (cancelled) return;
-      const t = Math.min(1, Math.max(0, (now() - started) / durationMs));
-      const eased = easeOutCubic(t);
-      onFrame(from + (to - from) * eased);
-      if (t < 1) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        onDone?.();
-      }
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      cancelled = true;
-      if (rafId) cancelAnimationFrame(rafId);
-    };
   }
 
-  function applyInteractiveCurl(dir, progress) {
-    const p = Math.max(0, Math.min(1, progress));
+  async function ensureSnapshot(targetPage) {
+    if (disposed || targetPage < 1 || targetPage > doc.numPages) return '';
+    if (snapshotCache.has(targetPage)) return snapshotCache.get(targetPage) || '';
+    if (snapshotJobs.has(targetPage)) return snapshotJobs.get(targetPage);
+
+    const job = (async () => {
+      let tmp = null;
+      try {
+        const pdfPage = await doc.getPage(targetPage);
+        if (disposed) return '';
+        const natural = pdfPage.getViewport({ scale: 1 });
+        const w = viewport.clientWidth || window.innerWidth || natural.width;
+        const h = viewport.clientHeight || window.innerHeight || natural.height;
+        const fit = Math.min(w / natural.width, h / natural.height);
+        const view = pdfPage.getViewport({ scale: fit });
+        tmp = document.createElement('canvas');
+        tmp.width = Math.max(1, Math.ceil(view.width));
+        tmp.height = Math.max(1, Math.ceil(view.height));
+        const ctx = tmp.getContext('2d');
+        if (!ctx) return '';
+        const task = pdfPage.render({ canvasContext: ctx, viewport: view });
+        await task.promise;
+        if (disposed) return '';
+        const src = tmp.toDataURL('image/jpeg', 0.72);
+        setSnapshot(targetPage, src);
+        return src;
+      } catch {
+        return '';
+      } finally {
+        if (tmp) {
+          tmp.width = 0;
+          tmp.height = 0;
+        }
+        snapshotJobs.delete(targetPage);
+      }
+    })();
+
+    snapshotJobs.set(targetPage, job);
+    return job;
+  }
+
+  function showUnderPage(targetPage) {
+    underTarget = targetPage;
+    if (targetPage < 1 || targetPage > doc.numPages) {
+      underImg.hidden = true;
+      underImg.removeAttribute('src');
+      return Promise.resolve('');
+    }
+    const cached = snapshotCache.get(targetPage);
+    if (cached) {
+      underImg.src = cached;
+      underImg.hidden = false;
+      return Promise.resolve(cached);
+    }
+    return ensureSnapshot(targetPage).then(src => {
+      if (!disposed && underTarget === targetPage && src) {
+        underImg.src = src;
+        underImg.hidden = false;
+      }
+      return src;
+    });
+  }
+
+  function schedulePrewarm() {
+    clearTimeout(prewarmTimer);
+    if (disposed || prefersReducedMotion()) return;
+    const targetPage = page;
+    prewarmTimer = setTimeout(async () => {
+      if (disposed || page !== targetPage) return;
+      if (targetPage < doc.numPages) await ensureSnapshot(targetPage + 1);
+      if (disposed || page !== targetPage) return;
+      if (targetPage > 1) await ensureSnapshot(targetPage - 1);
+    }, 60);
+  }
+
+  function tweenCurl(from, to, durationMs, onFrame) {
+    activeTweenStop?.();
+    return new Promise(resolve => {
+      let rafId = 0;
+      let done = false;
+      const now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+      const started = now();
+      const finish = completed => {
+        if (done) return;
+        done = true;
+        if (rafId) cancelAnimationFrame(rafId);
+        activeTweenStop = null;
+        resolve(completed);
+      };
+      activeTweenStop = () => finish(false);
+      onFrame(from);
+      if (prefersReducedMotion() || durationMs <= 0) {
+        onFrame(to);
+        finish(true);
+        return;
+      }
+      const tick = () => {
+        if (done) return;
+        const t = Math.min(1, Math.max(0, (now() - started) / durationMs));
+        const eased = easeOutCubic(t);
+        onFrame(from + (to - from) * eased);
+        if (t < 1) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          finish(true);
+        }
+      };
+      rafId = requestAnimationFrame(tick);
+    });
+  }
+
+  function applyCurlAngle(dir, angle) {
+    const a = Math.max(0, Math.min(90, angle));
+    const p = a / 90;
+    const vw = viewport.clientWidth || window.innerWidth || 360;
+    const clipPct = (p * 100).toFixed(2);
+
     if (dir === 1) {
-      sheet.style.transformOrigin = 'left center';
-      sheet.style.transform = `perspective(1200px) rotateY(${(-p * 96).toFixed(2)}deg)`;
-      curlPeel.classList.remove('from-left');
-      curlPeel.style.opacity = p > 0.01 ? String(Math.min(0.96, 0.25 + p * 0.9)) : '0';
-      curlPeel.style.width = `${Math.min(58, p * 62).toFixed(1)}%`;
-      curlPeel.style.transform = `perspective(1200px) rotateY(${(-p * 18).toFixed(2)}deg) translate3d(${(-p * 16).toFixed(1)}px, 0, 0)`;
-      veil.style.background = `linear-gradient(to left, rgba(0,0,0,${(p * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(p * 0.28).toFixed(3)}) ${Math.round(p * 65)}%, transparent 100%)`;
-      veil.style.opacity = String(Math.min(1, p * 1.15));
-    } else if (dir === -1) {
       sheet.style.transformOrigin = 'right center';
-      sheet.style.transform = `perspective(1200px) rotateY(${(p * 44).toFixed(2)}deg)`;
-      curlPeel.classList.add('from-left');
-      curlPeel.style.opacity = p > 0.01 ? String(Math.min(0.96, 0.25 + p * 0.9)) : '0';
-      curlPeel.style.width = `${Math.min(58, p * 62).toFixed(1)}%`;
-      curlPeel.style.transform = `perspective(1200px) rotateY(${(p * 18).toFixed(2)}deg) translate3d(${(p * 16).toFixed(1)}px, 0, 0)`;
-      veil.style.background = `linear-gradient(to right, rgba(0,0,0,${(p * 0.5).toFixed(3)}) 0%, rgba(0,0,0,${(p * 0.22).toFixed(3)}) ${Math.round(p * 65)}%, transparent 100%)`;
-      veil.style.opacity = String(Math.min(1, p * 1.15));
+      sheet.style.transform = `rotateY(${(-a).toFixed(2)}deg)`;
+      sheet.style.clipPath = a > 0.2 ? `inset(0 ${clipPct}% 0 0)` : '';
+
+      const foldPct = Math.max(0, Math.min(100, (1 - p) * 100));
+      curlCrease.classList.remove('from-left');
+      curlCrease.style.left = `calc(${foldPct.toFixed(2)}% - 27px)`;
+      curlCrease.style.opacity = a > 0.5 && a < 89.5 ? String(Math.min(1, 0.25 + Math.sin(p * Math.PI) * 0.85).toFixed(3)) : '0';
+
+      curlBack.classList.remove('from-left');
+      if (a > 30 && a < 89.5) {
+        const backFactor = Math.min(1, (a - 30) / 35);
+        const backW = Math.max(1, Math.round(Math.min(vw * 0.28, (22 + Math.sin(p * Math.PI) * vw * 0.22) * backFactor)));
+        curlBack.style.width = `${backW}px`;
+        curlBack.style.left = `calc(${foldPct.toFixed(2)}% - ${backW}px)`;
+        curlBack.style.transformOrigin = 'right center';
+        curlBack.style.transform = `rotateY(${(-Math.min(48, (a - 30) * 0.65)).toFixed(2)}deg)`;
+        curlBack.style.opacity = String(Math.min(0.96, backFactor * 0.96).toFixed(3));
+      } else {
+        curlBack.style.opacity = '0';
+        curlBack.style.width = '0';
+        curlBack.style.transform = '';
+      }
+
+      dropShadow.style.background = `linear-gradient(to right, rgba(0,0,0,0) 0%, rgba(0,0,0,0) ${Math.max(0, foldPct - 2).toFixed(1)}%, rgba(0,0,0,${(0.46 * (1 - p * 0.35)).toFixed(3)}) ${foldPct.toFixed(1)}%, rgba(0,0,0,${(0.18 * (1 - p * 0.45)).toFixed(3)}) ${Math.min(100, foldPct + 18).toFixed(1)}%, rgba(0,0,0,0) ${Math.min(100, foldPct + 34).toFixed(1)}%)`;
+      dropShadow.style.opacity = a > 0.5 && a < 89.5 ? String(Math.min(1, (1 - p) * 1.4 + 0.15).toFixed(3)) : '0';
+    } else if (dir === -1) {
+      sheet.style.transformOrigin = 'left center';
+      sheet.style.transform = `rotateY(${a.toFixed(2)}deg)`;
+      sheet.style.clipPath = a > 0.2 ? `inset(0 0 0 ${clipPct}%)` : '';
+
+      const foldPct = Math.max(0, Math.min(100, p * 100));
+      curlCrease.classList.add('from-left');
+      curlCrease.style.left = `calc(${foldPct.toFixed(2)}% - 27px)`;
+      curlCrease.style.opacity = a > 0.5 && a < 89.5 ? String(Math.min(1, 0.25 + Math.sin(p * Math.PI) * 0.85).toFixed(3)) : '0';
+
+      curlBack.classList.add('from-left');
+      if (a > 30 && a < 89.5) {
+        const backFactor = Math.min(1, (a - 30) / 35);
+        const backW = Math.max(1, Math.round(Math.min(vw * 0.28, (22 + Math.sin(p * Math.PI) * vw * 0.22) * backFactor)));
+        curlBack.style.width = `${backW}px`;
+        curlBack.style.left = `${foldPct.toFixed(2)}%`;
+        curlBack.style.transformOrigin = 'left center';
+        curlBack.style.transform = `rotateY(${Math.min(48, (a - 30) * 0.65).toFixed(2)}deg)`;
+        curlBack.style.opacity = String(Math.min(0.96, backFactor * 0.96).toFixed(3));
+      } else {
+        curlBack.style.opacity = '0';
+        curlBack.style.width = '0';
+        curlBack.style.transform = '';
+      }
+
+      dropShadow.style.background = `linear-gradient(to left, rgba(0,0,0,0) 0%, rgba(0,0,0,0) ${Math.max(0, 100 - foldPct - 2).toFixed(1)}%, rgba(0,0,0,${(0.46 * (1 - p * 0.35)).toFixed(3)}) ${(100 - foldPct).toFixed(1)}%, rgba(0,0,0,${(0.18 * (1 - p * 0.45)).toFixed(3)}) ${Math.min(100, 100 - foldPct + 18).toFixed(1)}%, rgba(0,0,0,0) ${Math.min(100, 100 - foldPct + 34).toFixed(1)}%)`;
+      dropShadow.style.opacity = a > 0.5 && a < 89.5 ? String(Math.min(1, (1 - p) * 1.4 + 0.15).toFixed(3)) : '0';
+    }
+  }
+
+  function clearCurlVisuals(hideUnder = true) {
+    curlCrease.style.opacity = '0';
+    curlCrease.style.left = '';
+    curlCrease.classList.remove('from-left');
+    curlBack.style.opacity = '0';
+    curlBack.style.width = '0';
+    curlBack.style.left = '';
+    curlBack.style.transform = '';
+    curlBack.classList.remove('from-left');
+    dropShadow.style.opacity = '0';
+    dropShadow.style.background = '';
+    sheet.classList.remove('paper-dragging');
+    sheet.style.transform = '';
+    sheet.style.transformOrigin = '';
+    sheet.style.clipPath = '';
+    if (hideUnder) {
+      underTarget = 0;
+      underImg.hidden = true;
+      underImg.removeAttribute('src');
     }
   }
 
   function stopTurnAnims() {
-    for (const stop of turnAnims) { try { stop?.(); } catch {} }
-    turnAnims = [];
-    underImg.hidden = true; underImg.removeAttribute('src');
-    curlLeaf.hidden = true; curlLeaf.style.transform = ''; curlLeaf.style.transformOrigin = '';
-    curlFrontImg.removeAttribute('src');
-    curlCrease.style.opacity = '0'; curlCrease.style.background = '';
-    curlPeel.style.opacity = '0'; curlPeel.style.width = '0'; curlPeel.style.transform = '';
-    curlPeel.classList.remove('from-left');
-    sheet.classList.remove('paper-dragging', 'paper-shadow-right', 'paper-shadow-left');
-    sheet.style.transform = ''; sheet.style.transformOrigin = ''; sheet.style.zIndex = '';
-    veil.style.opacity = '0'; veil.style.background = '';
+    turnToken++;
+    activeTweenStop?.();
+    activeTweenStop = null;
+    clearCurlVisuals(true);
   }
 
-  async function turn(target, dir, startProgress = 0) {
+  async function turn(target, dir, startAngle = 0, durationMs = BUTTON_DURATION) {
     if (disposed) return;
     target = Math.max(1, Math.min(doc.numPages, target));
     if (target === page) {
-      stopTurnAnims();
+      clearCurlVisuals(true);
       return;
     }
-    let oldSrc = '';
-    if (!prefersReducedMotion() && canvas.width > 0 && canvas.style.visibility !== 'hidden') {
-      try { oldSrc = canvas.toDataURL('image/jpeg', 0.82); } catch {}
+    if (prefersReducedMotion()) {
+      return show(target, true);
     }
-    return show(target, true, { dir, startProgress, oldSrc });
+
+    const token = ++turnToken;
+    prev.disabled = next.disabled = true;
+    const snapReady = showUnderPage(target);
+    await Promise.race([snapReady, new Promise(r => setTimeout(r, startAngle > 0 ? 40 : 120))]);
+    if (disposed || token !== turnToken) return;
+
+    const finished = await tweenCurl(startAngle, 90, durationMs, a => {
+      if (!disposed && token === turnToken) applyCurlAngle(dir, a);
+    });
+    if (!finished || disposed || token !== turnToken) return;
+
+    return show(target, true, { keepUnder: true });
   }
 
-  async function show(target, save = true, transition = null) {
+  async function show(target, save = true, options = null) {
     if (disposed) return;
     target = Math.max(1, Math.min(doc.numPages, target));
+    const keepUnder = Boolean(options?.keepUnder);
     const token = ++sequence;
     renderTask?.cancel();
     clearTimeout(loadingTimer);
-    stopTurnAnims();
-    const dir = transition?.dir || 0;
-    const startProgress = Math.max(0, Math.min(1, transition?.startProgress || 0));
-    const oldSrc = transition?.oldSrc || '';
-    if (oldSrc && dir) {
-      if (dir > 0) {
-        curlFrontImg.src = oldSrc;
-        curlLeaf.style.transformOrigin = 'left center';
-        curlLeaf.style.transform = `perspective(1200px) rotateY(${(-Math.min(96, startProgress * 96)).toFixed(2)}deg)`;
-        curlLeaf.hidden = false;
-        if (startProgress > 0.01) applyInteractiveCurl(1, startProgress);
-      } else {
-        underImg.src = oldSrc;
-        underImg.hidden = false;
-      }
-      sheet.style.transform = '';
-      sheet.style.transformOrigin = '';
-    }
+    clearTimeout(prewarmTimer);
+    activeTweenStop?.();
+    activeTweenStop = null;
+    if (!keepUnder) clearCurlVisuals(true);
+
     prev.disabled = next.disabled = true; viewport.setAttribute('aria-busy', 'true');
-    if (oldSrc) {
+    if (keepUnder) {
       loading.hidden = true;
       loadingTimer = setTimeout(() => {
         if (!disposed && token === sequence) { loading.hidden = false; loading.textContent = `Memuat halaman ${target}…`; }
@@ -201,68 +369,17 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       renderTask = pdfPage.render({ canvasContext: context, viewport: view }); await renderTask.promise;
       if (disposed || token !== sequence) return;
       page = target; canvas.setAttribute('aria-label', `Halaman ${page} dari ${doc.numPages}`);
-      panzoom.reset({ animate: false }); canvas.style.visibility = 'visible';
+      panzoom.reset({ animate: false });
+      clearCurlVisuals(true);
+      canvas.style.visibility = 'visible';
       if (save) onPage(page, doc.numPages);
-      if (oldSrc && dir && !prefersReducedMotion()) {
-        if (dir > 0) {
-          await curlFrontImg.decode?.().catch(() => {});
-          if (disposed || token !== sequence) return;
-          sheet.style.zIndex = '2';
-          curlLeaf.style.transformOrigin = 'left center';
-          curlLeaf.hidden = false;
-          const fromP = Math.max(0, Math.min(0.65, startProgress * 0.55));
-          const stop = tweenCurl(fromP, 1, CURL_DURATION, p => {
-            const angle = -p * 180;
-            curlLeaf.style.transform = `perspective(1200px) rotateY(${angle.toFixed(2)}deg)`;
-            const foldIntensity = Math.sin(p * Math.PI);
-            curlCrease.style.background = `linear-gradient(to left, rgba(0,0,0,${(foldIntensity * 0.45).toFixed(3)}) 0%, transparent 45%)`;
-            curlCrease.style.opacity = foldIntensity.toFixed(3);
-            curlPeel.style.opacity = p < 0.55 ? String(Math.max(0, 1 - p / 0.55).toFixed(3)) : '0';
-            veil.style.background = 'linear-gradient(to left, rgba(0,0,0,.5) 0%, transparent 65%)';
-            veil.style.opacity = ((1 - p) * 0.5).toFixed(3);
-          }, () => {
-            if (token === sequence) stopTurnAnims();
-          });
-          turnAnims = [stop];
-        } else {
-          let newSrc = '';
-          try { newSrc = canvas.toDataURL('image/jpeg', 0.82); } catch {}
-          if (newSrc) {
-            curlFrontImg.src = newSrc;
-            await curlFrontImg.decode?.().catch(() => {});
-            if (disposed || token !== sequence) return;
-            curlLeaf.style.transformOrigin = 'left center';
-            curlLeaf.hidden = false;
-            curlPeel.style.opacity = '0';
-            const fromP = Math.max(0, Math.min(0.45, startProgress * 0.45));
-            const stop = tweenCurl(fromP, 1, CURL_DURATION, p => {
-              const angle = -(1 - p) * 180;
-              curlLeaf.style.transform = `perspective(1200px) rotateY(${angle.toFixed(2)}deg)`;
-              const foldIntensity = Math.sin(p * Math.PI);
-              curlCrease.style.background = `linear-gradient(to right, rgba(0,0,0,${(foldIntensity * 0.42).toFixed(3)}) 0%, transparent 45%)`;
-              curlCrease.style.opacity = foldIntensity.toFixed(3);
-              veil.style.background = 'linear-gradient(to right, rgba(0,0,0,.45) 0%, transparent 65%)';
-              veil.style.opacity = ((1 - p) * 0.45).toFixed(3);
-            }, () => {
-              if (token === sequence) stopTurnAnims();
-            });
-            turnAnims = [stop];
-          } else {
-            sheet.style.transformOrigin = 'left center';
-            const stop = tweenCurl(-90, 0, CURL_DURATION, angle => {
-              sheet.style.transform = `perspective(1200px) rotateY(${angle.toFixed(2)}deg)`;
-            }, () => {
-              if (token === sequence) stopTurnAnims();
-            });
-            turnAnims = [stop];
-          }
-        }
-      } else {
-        stopTurnAnims();
-      }
+      try {
+        if (canvas.width > 0) setSnapshot(page, canvas.toDataURL('image/jpeg', 0.72));
+      } catch {}
+      schedulePrewarm();
     } catch (error) {
       if (disposed || token !== sequence || error?.name === 'RenderingCancelledException') return;
-      stopTurnAnims();
+      clearCurlVisuals(true);
       throw error;
     } finally {
       clearTimeout(loadingTimer);
@@ -271,6 +388,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       }
     }
   }
+
   const SWIPE_THRESHOLD = 50;
   const CURL_COMMIT_RATIO = 0.3;
   const FLICK_VELOCITY = 0.35;
@@ -278,35 +396,8 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   const RIGHT_ZONE = 0.8;
   const IGNORE_SELECTOR = 'a, button, input, select, textarea, label, .rbar, .rfoot, .pdf-toolbar, .chapter-nav, .reader-error';
   let gesture = null;
-  let stopSnap = null;
   let multiTouch = false;
   let lastTouchAt = 0;
-
-  function clearGestureVisuals() {
-    veil.style.opacity = '0';
-    veil.style.background = '';
-    curlPeel.style.opacity = '0';
-    curlPeel.style.width = '0';
-    curlPeel.style.transform = '';
-    curlPeel.classList.remove('from-left');
-    sheet.classList.remove('paper-dragging', 'paper-shadow-right', 'paper-shadow-left');
-    sheet.style.transform = '';
-    sheet.style.transformOrigin = '';
-  }
-
-  function snapGestureBack(dir = 1, fromProgress = 0) {
-    stopSnap?.();
-    if (prefersReducedMotion() || fromProgress <= 0.01 || !dir) {
-      clearGestureVisuals();
-      return;
-    }
-    stopSnap = tweenCurl(fromProgress, 0, CURL_DURATION, p => {
-      applyInteractiveCurl(dir, p);
-    }, () => {
-      stopSnap = null;
-      clearGestureVisuals();
-    });
-  }
 
   function canTurnPage(dir) {
     return dir === 1 ? page < doc.numPages : page > 1;
@@ -322,21 +413,35 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     const w = rect.width || window.innerWidth || document.documentElement.clientWidth || 0;
     const x = rect.width > 0 ? clientX - rect.left : clientX;
     if (w > 0 && x < w * LEFT_ZONE) {
-      if (page > 1) turn(page - 1, -1).catch(onError);
+      if (page > 1) turn(page - 1, -1, 0, BUTTON_DURATION).catch(onError);
       return;
     }
     if (w > 0 && x > w * RIGHT_ZONE) {
-      if (page < doc.numPages) turn(page + 1, 1).catch(onError);
+      if (page < doc.numPages) turn(page + 1, 1, 0, BUTTON_DURATION).catch(onError);
       return;
     }
     onToggleChrome?.();
   }
 
+  function revertCurl(dir, fromAngle) {
+    if (prefersReducedMotion() || fromAngle <= 0.2 || !dir) {
+      clearCurlVisuals(true);
+      return;
+    }
+    const token = ++turnToken;
+    tweenCurl(fromAngle, 0, REVERT_DURATION, a => {
+      if (!disposed && token === turnToken) applyCurlAngle(dir, a);
+    }).then(done => {
+      if (done && !disposed && token === turnToken) clearCurlVisuals(true);
+    });
+  }
+
   function beginGesture(x, y, id, kind) {
-    stopSnap?.();
-    stopSnap = null;
-    clearGestureVisuals();
-    gesture = { id, kind, startX: x, startY: y, lastX: x, startTime: Date.now(), lock: null, dir: 0, progress: 0 };
+    turnToken++;
+    activeTweenStop?.();
+    activeTweenStop = null;
+    clearCurlVisuals(true);
+    gesture = { id, kind, startX: x, startY: y, lastX: x, startTime: Date.now(), lock: null, dir: 0, angle: 0, underPrepared: false };
   }
 
   function moveGesture(x, y, onHorizontalMove) {
@@ -359,10 +464,18 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     const dir = dx < 0 ? 1 : -1;
     const width = viewport.clientWidth || window.innerWidth || 360;
     const rawProgress = Math.min(1, Math.abs(dx) / Math.max(1, width));
-    const progress = canTurnPage(dir) ? rawProgress : rawProgress * 0.22;
+    const allowed = canTurnPage(dir);
+    if (allowed && (!gesture.underPrepared || gesture.dir !== dir)) {
+      gesture.underPrepared = true;
+      void showUnderPage(page + dir);
+    } else if (!allowed && gesture.underPrepared) {
+      gesture.underPrepared = false;
+      underImg.hidden = true;
+    }
+    const angle = (allowed ? rawProgress : rawProgress * 0.18) * 90;
     gesture.dir = dir;
-    gesture.progress = progress;
-    applyInteractiveCurl(dir, progress);
+    gesture.angle = angle;
+    applyCurlAngle(dir, angle);
   }
 
   function endGesture(x, y) {
@@ -370,7 +483,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     const current = gesture;
     gesture = null;
     if (disposed || panzoom.getScale() > 1.02) {
-      clearGestureVisuals();
+      clearCurlVisuals(true);
       return;
     }
     if (current.lock === 'y') return;
@@ -381,10 +494,10 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       const absDx = Math.abs(dx);
       const elapsed = Math.max(1, Date.now() - current.startTime);
       const velocity = absDx / elapsed;
-      if (absDx >= SWIPE_THRESHOLD && canTurnPage(dir) && (absDx >= width * CURL_COMMIT_RATIO || velocity >= FLICK_VELOCITY)) {
-        turn(page + dir, dir, current.progress).catch(onError);
+      if (absDx >= SWIPE_THRESHOLD && canTurnPage(dir) && (absDx > width * CURL_COMMIT_RATIO || velocity >= FLICK_VELOCITY)) {
+        turn(page + dir, dir, current.angle, COMMIT_DURATION).catch(onError);
       } else {
-        snapGestureBack(dir, current.progress);
+        revertCurl(dir, current.angle);
       }
       return;
     }
@@ -410,7 +523,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     if (touches.length > 1) {
       multiTouch = true;
       gesture = null;
-      clearGestureVisuals();
+      clearCurlVisuals(true);
       return;
     }
     multiTouch = false;
@@ -425,7 +538,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     if (multiTouch || touches.length > 1) {
       multiTouch = true;
       gesture = null;
-      clearGestureVisuals();
+      clearCurlVisuals(true);
       return;
     }
     if (!gesture || gesture.kind !== 'touch') return;
@@ -456,7 +569,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     if (gesture?.kind !== 'touch') return;
     const g = gesture;
     gesture = null;
-    snapGestureBack(g.dir, g.progress);
+    revertCurl(g.dir, g.angle);
   };
 
   const onPointerDown = e => {
@@ -480,7 +593,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     if (!gesture || gesture.kind !== 'pointer' || (e.pointerId ?? 'mouse') !== gesture.id) return;
     const g = gesture;
     gesture = null;
-    snapGestureBack(g.dir, g.progress);
+    revertCurl(g.dir, g.angle);
   };
 
   viewport.addEventListener('touchstart', onTouchStart, { passive: true });
@@ -493,8 +606,6 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   window.addEventListener('pointercancel', onPointerCancel);
   const swipe = {
     destroy() {
-      stopSnap?.();
-      stopSnap = null;
       gesture = null;
       viewport.removeEventListener('touchstart', onTouchStart);
       viewport.removeEventListener('touchmove', onTouchMove);
@@ -510,17 +621,26 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     if (disposed || panzoom.getScale() > 1.02) return;
     if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
     if (document.querySelector('#toc-dialog[open]')) return;
-    if (e.key === 'ArrowRight' && page < doc.numPages) { e.preventDefault(); turn(page + 1, 1).catch(onError); }
-    else if (e.key === 'ArrowLeft' && page > 1) { e.preventDefault(); turn(page - 1, -1).catch(onError); }
+    if (e.key === 'ArrowRight' && page < doc.numPages) { e.preventDefault(); turn(page + 1, 1, 0, BUTTON_DURATION).catch(onError); }
+    else if (e.key === 'ArrowLeft' && page > 1) { e.preventDefault(); turn(page - 1, -1, 0, BUTTON_DURATION).catch(onError); }
   };
   document.addEventListener('keydown', onKeyDown);
   const resize = new ResizeObserver(() => {
     const nextSize = `${viewport.clientWidth}:${viewport.clientHeight}`;
-    if (nextSize !== size) { const wasSized = !!size; size = nextSize; if (wasSized) show(page, false).catch(onError); }
+    if (nextSize !== size) {
+      const wasSized = !!size;
+      size = nextSize;
+      if (wasSized) {
+        snapshotCache.clear();
+        show(page, false).catch(onError);
+      }
+    }
   });
   resize.observe(viewport);
   return { show, get page() { return page; }, get total() { return doc.numPages; }, destroy() {
-    disposed = true; sequence++; clearTimeout(loadingTimer); stopTurnAnims(); swipe.destroy(); document.removeEventListener('keydown', onKeyDown);
+    disposed = true; sequence++; clearTimeout(loadingTimer); clearTimeout(prewarmTimer);
+    stopTurnAnims(); snapshotCache.clear(); snapshotJobs.clear();
+    swipe.destroy(); document.removeEventListener('keydown', onKeyDown);
     renderTask?.cancel(); resize.disconnect(); viewport.removeEventListener('wheel', wheel); panzoom.destroy(); doc.destroy();
   } };
 }
