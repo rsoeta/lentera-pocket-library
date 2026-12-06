@@ -6,6 +6,7 @@ import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
 import { createThemeController } from './theme.js';
 import { createInstallController } from './pwa-install.js';
+import { getDisplayTitle, getEditableTitle, resolvePresetDisplayTitle } from './book-title.js';
 import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
@@ -89,7 +90,7 @@ document.querySelectorAll('[data-filter]').forEach(button => { button.onclick = 
 async function render() {
   books = (await allBooks()).sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
   const q = $('#search').value.trim().toLowerCase();
-  const list = books.filter(b => (b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, filter));
+  const list = books.filter(b => (getDisplayTitle(b, { truncate: false }).toLowerCase().includes(q) || b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, filter));
   const last = books.find(b => b.lastRead);
   cleanupGridCards();
   $('#grid').replaceChildren(...(view === 'home' && !q ? list.slice(0, 3) : list).map(b => card(b, Boolean(last && b.id === last.id))));
@@ -98,7 +99,7 @@ async function render() {
   $('#empty').hidden = books.length > 0;
   $('#status').textContent = books.length ? `${books.length} buku di rak${q || filter !== 'all' ? ` · ${list.length} cocok` : ''}` : '';
   const c = $('#continue'); c.hidden = !last || !!q || view !== 'home';
-  if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = last.title; c.onclick = () => openBook(last.id); }
+  if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = getDisplayTitle(last); c.onclick = () => openBook(last.id); }
   if (view === 'stats') await renderStatistics();
   if (view === 'shelf') filterPill.update(true);
   smoothScroll.resize();
@@ -126,7 +127,7 @@ async function renderStatistics() {
   $('#recent-empty').hidden = recent.length > 0;
   $('#recent-list').replaceChildren(...recent.map(book => {
     const row = document.createElement('button'); row.className = 'recent-book'; row.onclick = () => openBook(book.id);
-    const title = document.createElement('strong'); title.textContent = book.title;
+    const title = document.createElement('strong'); title.textContent = getDisplayTitle(book);
     const percent = document.createElement('span'); percent.textContent = `${Math.round((book.progress || 0) * 100)}%`;
     const bar = document.createElement('div'); bar.className = 'bar'; const fill = document.createElement('i'); fill.style.width = `${(book.progress || 0) * 100}%`; bar.append(fill);
     row.append(title, percent, bar); return row;
@@ -193,13 +194,68 @@ function renderImageIntoCover(cov, src, book) {
   }
   cov.prepend(img);
 }
+function openRenameDialog(book) {
+  const dlg = $('#rename-dialog');
+  const origEl = $('#rename-original');
+  const input = $('#rename-input');
+  const form = $('#rename-form');
+  const resetBtn = $('#rename-reset');
+  if (!dlg || !input || !form) return;
+
+  if (origEl) origEl.textContent = `Nama file: ${book.title}`;
+  input.value = getEditableTitle(book);
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const nextVal = input.value.replace(/\s+/g, ' ').trim();
+    if (!nextVal) {
+      input.focus();
+      return;
+    }
+    const updated = { ...book, displayTitle: nextVal };
+    await putBook(updated);
+    if (cur?.id === book.id) {
+      cur.displayTitle = nextVal;
+      $('#rtitle').textContent = getDisplayTitle(cur);
+    }
+    if (dlg.open) dlg.close();
+    await render();
+    showNotice('Judul tampil berhasil diperbarui.');
+  };
+
+  if (resetBtn) {
+    resetBtn.onclick = async () => {
+      const updated = { ...book };
+      delete updated.displayTitle;
+      await putBook(updated);
+      if (cur?.id === book.id) {
+        delete cur.displayTitle;
+        $('#rtitle').textContent = getDisplayTitle(cur);
+      }
+      if (dlg.open) dlg.close();
+      await render();
+      showNotice('Judul tampil dikembalikan ke default.');
+    };
+  }
+
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  input.focus();
+  input.select();
+}
 function card(b, isLastRead = false) {
+  const shownTitle = getDisplayTitle(b);
+  const fullDisplayTitle = getDisplayTitle(b, { truncate: false });
+  const coverBook = { ...b, title: shownTitle };
   const el = document.createElement('div');
   el.className = isLastRead ? 'book is-last-read' : 'book';
   const cov = document.createElement('div');
   cov.className = 'cover';
-  if (b.cover) renderImageIntoCover(cov, b.cover, b);
-  else applyFallbackCover(cov, b);
+  if (b.cover) renderImageIntoCover(cov, b.cover, coverBook);
+  else applyFallbackCover(cov, coverBook);
 
   if (b.type === 'pdf' && b.coverVersion !== COVER_VERSION) {
     void upgradeLegacyPdfCover(b, cov);
@@ -215,25 +271,29 @@ function card(b, isLastRead = false) {
   } else if (isFinished(b)) {
     const complete = document.createElement('span'); complete.className = 'finished-badge'; complete.textContent = '✓ Selesai'; cov.append(complete);
   }
-  const h = document.createElement('h3'); h.textContent = b.title; h.title = b.title;
+  const titleWrap = document.createElement('div'); titleWrap.className = 'book-title-wrap';
+  const h = document.createElement('h3'); h.textContent = shownTitle; h.title = fullDisplayTitle;
+  titleWrap.append(h);
   const m = document.createElement('div'); m.className = 'meta'; m.textContent = formatBookMeta(b);
   if (!b.size || b.size <= 0) void backfillBookSize(b, m);
   const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = `<i style="width:${(b.progress || 0) * 100}%"></i>`;
-  const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + b.title); del.title = 'Hapus';
+  const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + shownTitle); del.title = 'Hapus';
+  const menuBtn = document.createElement('button'); menuBtn.className = 'book-menu-btn'; menuBtn.textContent = '⋮'; menuBtn.setAttribute('aria-label', 'Ubah judul tampil ' + shownTitle); menuBtn.title = 'Ubah Judul Tampil';
   const favorite = document.createElement('button'); favorite.className = 'favorite'; favorite.textContent = b.favorite ? '♥' : '♡';
-  favorite.setAttribute('aria-label', 'Favorit ' + b.title); favorite.setAttribute('aria-pressed', String(!!b.favorite)); favorite.title = 'Favorit';
+  favorite.setAttribute('aria-label', 'Favorit ' + shownTitle); favorite.setAttribute('aria-pressed', String(!!b.favorite)); favorite.title = 'Favorit';
   favorite.onclick = async e => {
     e.stopPropagation(); favorite.disabled = true;
     try { b.favorite = !b.favorite; await putBook({ ...b }); favorite.textContent = b.favorite ? '♥' : '♡'; favorite.setAttribute('aria-pressed', String(b.favorite)); favorite.classList.toggle('favorite-pop', b.favorite); if (filter === 'favorite') render(); }
     catch (error) { b.favorite = !b.favorite; showNotice(`Favorit belum tersimpan: ${error.message}`, true); }
     finally { favorite.disabled = false; }
   };
-  del.onclick = async e => { e.stopPropagation(); if (!confirm(`Hapus "${b.title}"?`)) return;
+  menuBtn.onclick = e => { e.stopPropagation(); openRenameDialog(b); };
+  del.onclick = async e => { e.stopPropagation(); if (!confirm(`Hapus "${shownTitle}"?`)) return;
     await tx('books', 'readwrite', s => s.delete(b.id)); await tx('files', 'readwrite', s => s.delete(b.id)); render(); };
   const actions = document.createElement('div');
   actions.className = 'book-actions';
-  actions.append(favorite, del);
-  el.append(cov, h, m, bar, actions); el.onclick = () => openBook(b.id);
+  actions.append(favorite, menuBtn, del);
+  el.append(cov, titleWrap, m, bar, actions); el.onclick = () => openBook(b.id);
   return el;
 }
 $('#search').oninput = render;
@@ -339,7 +399,7 @@ async function openBook(id, push = true) {
     if (!cur) throw new BookFormatError('Buku tidak ditemukan di rak.');
     const book = cur;
     if (push) history.pushState({ book: id }, '', '#baca');
-    $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
+    $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = getDisplayTitle(cur);
     void wakeLockCtrl.acquire();
     readerChrome.suppressScroll(); readerChrome.hold();
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
@@ -408,7 +468,7 @@ function findHashTarget(hash) {
   return P.querySelector(`[id="${esc}"],[name="${esc}"]`);
 }
 function renderToc() {
-  $('#toc-title').textContent = cur.title;
+  $('#toc-title').textContent = getDisplayTitle(cur);
   $('#toc-author').textContent = cur.author ? `oleh ${cur.author}` : '';
   $('#toc-list').replaceChildren(...epubBook.toc.map(item => {
     const button = document.createElement('button'); button.textContent = item.title;
@@ -593,7 +653,18 @@ async function initialize() {
   navPill.update(true);
   $('#font-setting').oninput = e => { settings.font = Number(e.target.value); $('#font-value').textContent = `${settings.font} px`; saveSet(); };
   await seed();
-  for (const book of await allBooks()) if (isFinished(book)) await putBook(book);
+  for (const book of await allBooks()) {
+    let changed = false;
+    let updated = { ...book };
+    if (!updated.displayTitle) {
+      const preset = resolvePresetDisplayTitle(updated.title);
+      if (preset) {
+        updated.displayTitle = preset;
+        changed = true;
+      }
+    }
+    if (changed || isFinished(updated)) await putBook(updated);
+  }
   await render();
 }
 initialize().catch(error => showNotice(`Lentera tidak dapat memuat penyimpanan: ${error.message}`, true));
