@@ -110,7 +110,7 @@ export function computePdfLayout({ viewportWidth, viewportHeight, naturalWidth, 
   const vh = Math.max(160, Math.floor(Number(viewportHeight) || nh || 640));
   const total = Math.max(1, Number(numPages) || 1);
   const resolvedFit = normalizePdfFitMode(fitMode, isLandscape ? 'width' : 'page');
-  const twoPage = Boolean(isLandscape && total >= 2);
+  const twoPage = Boolean(isLandscape && resolvedFit === 'page' && total >= 2);
   const pagesAcross = twoPage ? 2 : 1;
 
   let pageW;
