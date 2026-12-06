@@ -71,6 +71,7 @@ function errorMessage(error, name) {
 let books = [], filter = 'all';
 let cleanupGridCards = () => {}, cleanupStatCards = () => {};
 const smoothScroll = initSmoothScroll();
+if (location.pathname === '/index.html') history.replaceState(history.state, '', '/' + location.search + location.hash);
 const view = ({ '/rak.html': 'shelf', '/rak': 'shelf', '/statistik.html': 'stats', '/statistik': 'stats', '/pengaturan.html': 'settings', '/pengaturan': 'settings' })[location.pathname] || 'home';
 $('#library-content').hidden = !['home', 'shelf'].includes(view);
 $('#statistics').hidden = view !== 'stats'; $('#preferences').hidden = view !== 'settings';

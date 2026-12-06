@@ -16,5 +16,5 @@ export async function registerOffline() {
   await navigator.serviceWorker.ready;
   // Keep all four static documents available for first-time offline navigation.
   const cache = await caches.open(`workbox-runtime-${registration.scope}`);
-  await Promise.all(['/index.html', '/rak.html', '/statistik.html', '/pengaturan.html', location.pathname].map(async path => { if (!await cache.match(path)) await cache.add(path); })).catch(() => {});
+  await Promise.all(['/', '/index.html', '/rak.html', '/statistik.html', '/pengaturan.html', location.pathname].map(async path => { if (!await cache.match(path)) await cache.add(path); })).catch(() => {});
 }
