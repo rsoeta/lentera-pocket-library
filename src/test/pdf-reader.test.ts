@@ -252,4 +252,70 @@ describe('Posisi halaman PDF', () => {
       fx.cleanup();
     }
   });
+
+  it('merender resolusi >= 2.5x tajam setelah flip dan mendukung swipe pelan > 20% dari atas, tengah, maupun bawah', async () => {
+    const fx = setupPdfFixture(5, 1);
+    let nowMs = 20_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    try {
+      await fx.pdf.show(1);
+      const sharp = fx.pageEl.querySelector('.pdf-sharp-canvas') as HTMLCanvasElement;
+      const canvas = fx.pageEl.querySelector('.stf__canvas') as HTMLCanvasElement;
+      expect(sharp).not.toBeNull();
+      expect(sharp.hidden).toBe(false);
+      expect(sharp.width).toBeGreaterThanOrEqual(400 * 2.5);
+
+      const tEvt = (type: string, touches: Array<{ clientX: number; clientY: number }>, changed?: Array<{ clientX: number; clientY: number }>) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        const list = touches.map(t => ({ identifier: 1, clientX: t.clientX, clientY: t.clientY }));
+        const changedList = (changed ?? touches).map(t => ({ identifier: 1, clientX: t.clientX, clientY: t.clientY }));
+        Object.defineProperty(e, 'touches', { value: list });
+        Object.defineProperty(e, 'changedTouches', { value: changedList });
+        return e;
+      };
+
+      // Geser pelan <= 20% (60px dari 400px selama 800ms) -> tetap di halaman 1 dan overlay tajam kembali tampil
+      canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 300, clientY: 400 }]));
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 240, clientY: 400 }]));
+      expect(sharp.hidden).toBe(true);
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 240, clientY: 400 }]));
+      await vi.waitFor(() => expect(sharp.hidden).toBe(false), { timeout: 2000 });
+      expect(fx.pdf.page).toBe(1);
+
+      // Geser pelan > 20% (100px dari 400px selama 800ms, tanpa lempar) dari area tengah -> pindah ke halaman 2 & render ulang tajam
+      nowMs += 500;
+      canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 300, clientY: 400 }]));
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 200, clientY: 400 }]));
+      expect(sharp.hidden).toBe(true);
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 200, clientY: 400 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2), { timeout: 2500 });
+      await vi.waitFor(() => expect(sharp.hidden).toBe(false), { timeout: 2500 });
+
+      // Geser pelan > 20% dari area atas ke kiri -> pindah ke halaman 3
+      nowMs += 500;
+      canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 300, clientY: 80 }]));
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 195, clientY: 80 }]));
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 195, clientY: 80 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(3), { timeout: 2500 });
+
+      // Geser pelan > 20% ke kanan dari area bawah -> kembali ke halaman 2
+      nowMs += 500;
+      canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 100, clientY: 700 }]));
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 205, clientY: 700 }]));
+      nowMs += 400;
+      canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 205, clientY: 700 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2), { timeout: 2500 });
+      await vi.waitFor(() => expect(sharp.hidden).toBe(false), { timeout: 2500 });
+    } finally {
+      nowSpy.mockRestore();
+      fx.cleanup();
+    }
+  });
 });

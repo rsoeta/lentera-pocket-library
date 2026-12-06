@@ -120,9 +120,12 @@ html[data-theme="light"] #reader .rbar h2,#reader.light .rbar h2{text-shadow:non
 .pdf-stage{position:relative;width:100%;height:100%;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--rbg)}
 .pdf-flip-host{position:relative;display:flex;align-items:center;justify-content:center;background:var(--rbg);will-change:transform}
 .pdf-flip-book{position:relative;width:100%;height:100%}
+.pdf-sharp-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none;image-rendering:auto;display:block}
+.pdf-sharp-canvas[hidden]{display:none}
+#reader.night .pdf-sharp-canvas{filter:invert(1)}
 .stf__parent{position:relative;display:block;box-sizing:border-box;transform:translateZ(0);touch-action:pan-y}
 .stf__wrapper{position:relative;width:100%;box-sizing:border-box}
-.stf__parent canvas,.stf__canvas{position:absolute;width:100%;height:100%;left:0;top:0}
+.stf__parent canvas,.stf__canvas{position:absolute;width:100%;height:100%;left:0;top:0;image-rendering:auto}
 .stf__block{position:absolute;width:100%;height:100%;box-sizing:border-box;perspective:2000px}
 .stf__item{display:none;position:absolute;transform-style:preserve-3d}
 .stf__outerShadow,.stf__innerShadow,.stf__hardShadow,.stf__hardInnerShadow{position:absolute;left:0;top:0}
