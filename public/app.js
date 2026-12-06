@@ -5,6 +5,7 @@ import { createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initS
 import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
 import { createThemeController } from './theme.js';
+import { applyFallbackCover, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, hashTitle } from './covers.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -88,13 +89,13 @@ async function render() {
   books = (await allBooks()).sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
   const q = $('#search').value.trim().toLowerCase();
   const list = books.filter(b => (b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, filter));
+  const last = books.find(b => b.lastRead);
   cleanupGridCards();
-  $('#grid').replaceChildren(...(view === 'home' && !q ? list.slice(0, 3) : list).map(card));
+  $('#grid').replaceChildren(...(view === 'home' && !q ? list.slice(0, 3) : list).map(b => card(b, Boolean(last && b.id === last.id))));
   cleanupGridCards = enhanceCards($('#grid').querySelectorAll('.book'));
   $('#no-matches').hidden = !books.length || !!list.length;
   $('#empty').hidden = books.length > 0;
   $('#status').textContent = books.length ? `${books.length} buku di rak${q || filter !== 'all' ? ` · ${list.length} cocok` : ''}` : '';
-  const last = books.find(b => b.lastRead);
   const c = $('#continue'); c.hidden = !last || !!q || view !== 'home';
   if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = last.title; c.onclick = () => openBook(last.id); }
   if (view === 'stats') await renderStatistics();
@@ -130,18 +131,72 @@ async function renderStatistics() {
     row.append(title, percent, bar); return row;
   }));
 }
-function card(b) {
-  const el = document.createElement('div'); el.className = 'book';
-  const cov = document.createElement('div');
-  if (b.cover) { cov.className = 'cover'; const i = new Image(); i.src = b.cover; i.alt = `Sampul ${b.title}`; i.loading = 'lazy'; cov.append(i); }
-  else {
-    cov.className = 'cover gen';
-    const symbol = document.createElement('span'); symbol.className = 'cover-symbol'; symbol.textContent = TYPE_ICONS[b.type] || '▥';
-    const title = document.createElement('span'); title.textContent = b.title; cov.append(symbol, title);
+const upgradingCovers = new Set();
+async function upgradeLegacyPdfCover(book, covEl) {
+  if (!book?.id || upgradingCovers.has(book.id)) return;
+  upgradingCovers.add(book.id);
+  try {
+    const fileBlob = await getFile(book.id);
+    let sharpCover = null;
+    if (fileBlob && typeof fileBlob.arrayBuffer === 'function') {
+      sharpCover = await pdfCover(fileBlob).catch(() => null);
+    }
+    const updated = { ...book, coverVersion: COVER_VERSION, ...(sharpCover ? { cover: sharpCover } : {}) };
+    await putBook(updated);
+    if (sharpCover && covEl?.isConnected) {
+      const existing = covEl.querySelector('.cover-img');
+      if (existing) existing.src = sharpCover;
+      else renderImageIntoCover(covEl, sharpCover, updated);
+    }
+  } catch {}
+}
+function renderImageIntoCover(cov, src, book) {
+  cov.classList.remove('gen', 'has-fallback');
+  cov.classList.add('loading');
+  cov.querySelectorAll('.cover-ornament,.cover-title,.cover-footer,.cover-img').forEach(n => n.remove());
+  const img = new Image();
+  img.className = 'cover-img';
+  img.alt = `Sampul ${book.title}`;
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.onload = () => {
+    cov.classList.remove('loading');
+    img.classList.add('loaded');
+  };
+  img.onerror = () => {
+    img.remove();
+    cov.classList.remove('loading');
+    applyFallbackCover(cov, book);
+  };
+  img.src = src;
+  if (img.complete && img.naturalWidth > 0) {
+    cov.classList.remove('loading');
+    img.classList.add('loaded');
   }
+  cov.prepend(img);
+}
+function card(b, isLastRead = false) {
+  const el = document.createElement('div');
+  el.className = isLastRead ? 'book is-last-read' : 'book';
+  const cov = document.createElement('div');
+  cov.className = 'cover';
+  if (b.cover) renderImageIntoCover(cov, b.cover, b);
+  else applyFallbackCover(cov, b);
+
+  if (b.type === 'pdf' && b.coverVersion !== COVER_VERSION) {
+    void upgradeLegacyPdfCover(b, cov);
+  }
+
   const badge = document.createElement('span'); badge.className = `type-badge type-${b.type}`; badge.textContent = TYPE_ICONS[b.type] || '▥'; badge.title = TYPE_NAMES[b.type] || b.type; badge.setAttribute('aria-label', TYPE_NAMES[b.type] || b.type);
   cov.append(badge);
-  if (isFinished(b)) { const complete = document.createElement('span'); complete.className = 'finished-badge'; complete.textContent = '✓ Selesai'; cov.append(complete); }
+  if (isLastRead) {
+    const cont = document.createElement('span');
+    cont.className = 'continue-badge';
+    cont.textContent = formatContinueLabel(b);
+    cov.append(cont);
+  } else if (isFinished(b)) {
+    const complete = document.createElement('span'); complete.className = 'finished-badge'; complete.textContent = '✓ Selesai'; cov.append(complete);
+  }
   const h = document.createElement('h3'); h.textContent = b.title;
   const m = document.createElement('div'); m.className = 'meta'; m.textContent = `${b.author ? `${b.author} · ` : ''}${TYPE_NAMES[b.type] || b.type.toUpperCase()} · ${(b.size / 1048576).toFixed(1)} MB`;
   const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = `<i style="width:${(b.progress || 0) * 100}%"></i>`;
@@ -169,8 +224,8 @@ $('#file').onchange = async e => {
     const id = crypto.randomUUID?.() || String(Date.now() + Math.random());
     try {
       const imported = await importBook(f);
-      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: f.size, added: Date.now() + i, progress: 0 };
-      if (imported.cover) book.cover = await shrinkCover(imported.cover).catch(() => imported.cover);
+      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: f.size, added: Date.now() + i, progress: 0, coverVersion: COVER_VERSION, coverPalette: hashTitle(imported.title) };
+      if (imported.cover) book.cover = imported.cover;
       if (imported.type === 'pdf') book.cover = await pdfCover(imported.data).catch(() => null);
       await tx('files', 'readwrite', s => s.put(imported.data, id));
       await putBook(book); added++;
@@ -180,35 +235,24 @@ $('#file').onchange = async e => {
   if (errors.length) showNotice(errors.join(' '), true);
   else if (added) showNotice(`${added} buku tersimpan di perangkat dan siap dibaca offline.`);
 };
-async function shrinkCover(src) {
-  if (!src || src.length < 40000) return src;
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxW = 300;
-        const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
-        const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        const ctx = c.getContext('2d');
-        if (!ctx) return resolve(src);
-        ctx.drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL('image/jpeg', 0.78));
-      } catch { resolve(src); }
-    };
-    img.onerror = () => resolve(src);
-    img.src = src;
-  });
-}
 async function pdfCover(blob) {
   const lib = await loadPdf();
   const doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
-  const p = await doc.getPage(1); const v0 = p.getViewport({ scale: 1 });
-  const vp = p.getViewport({ scale: 300 / v0.width });
-  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
-  await p.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-  doc.destroy(); return c.toDataURL('image/jpeg', .7);
+  try {
+    const p = await doc.getPage(1); const v0 = p.getViewport({ scale: 1 });
+    const baseScale = Math.max(COVER_WIDTH / Math.max(1, v0.width), COVER_HEIGHT / Math.max(1, v0.height));
+    const safeScale = Math.min(Math.max(2, baseScale * 2), 2400 / Math.max(1, v0.width, v0.height));
+    const vp = p.getViewport({ scale: safeScale });
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.ceil(vp.width)); c.height = Math.max(1, Math.ceil(vp.height));
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    await p.render({ canvasContext: ctx, viewport: vp }).promise;
+    const out = cropCoverTo2x3(c, COVER_WIDTH, COVER_HEIGHT);
+    c.width = 0; c.height = 0;
+    return out || null;
+  } finally {
+    doc.destroy();
+  }
 }
 
 // ---------- Reader ----------
