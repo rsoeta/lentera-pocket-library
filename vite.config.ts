@@ -8,16 +8,58 @@
 // hosting already compresses at the edge.
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
 import { VitePWA } from "vite-plugin-pwa";
 
+const isVercel = Boolean(process.env.VERCEL);
+const isLovableSandbox = Boolean(process.env.LOVABLE_PREVIEW_HOST || process.env.LOVABLE_NITRO_PRESET || process.env.LOVABLE_SANDBOX);
+
+function staticDistPlugin() {
+  let root = process.cwd();
+  let clientOutDir = "dist/client";
+  let pwaApi = null;
+  return {
+    name: "lentera-static-dist",
+    apply: "build",
+    enforce: "post",
+    configResolved(config) {
+      root = config.root;
+      clientOutDir = config.environments?.client?.build?.outDir || "dist/client";
+      pwaApi = config.plugins.find(p => p.name === "vite-plugin-pwa")?.api || null;
+    },
+    buildApp: {
+      order: "post",
+      async handler() {
+        if (isLovableSandbox) return;
+        const srcDir = resolve(root, clientOutDir);
+        const distDir = resolve(root, "dist");
+        if (!existsSync(srcDir) || srcDir === distDir) return;
+        if (isVercel) {
+          cpSync(srcDir, distDir, { recursive: true });
+          rmSync(resolve(distDir, "client"), { recursive: true, force: true });
+          rmSync(resolve(distDir, "server"), { recursive: true, force: true });
+          await pwaApi?.generateSW();
+        } else {
+          rmSync(distDir, { recursive: true, force: true });
+          mkdirSync(distDir, { recursive: true });
+          cpSync(srcDir, distDir, { recursive: true });
+          if (!existsSync(resolve(distDir, "sw.js"))) await pwaApi?.generateSW();
+        }
+      },
+    },
+  };
+}
+
 export default defineConfig({
+  nitro: isVercel ? false : undefined,
   vite: {
     plugins: [
       { name: 'lentera-offline-build-flag', apply: 'build', generateBundle() { this.emitFile({ type: 'asset', fileName: 'offline-enabled.json', source: '{"production":true}' }); } },
       VitePWA({ strategies: 'generateSW', filename: 'sw.js', injectRegister: null, registerType: 'autoUpdate', manifest: false,
         integration: {
           configureOptions(viteConfig, options) {
-            options.outDir = viteConfig.environments?.client?.build?.outDir || 'dist/client';
+            options.outDir = isVercel ? 'dist' : (viteConfig.environments?.client?.build?.outDir || 'dist/client');
           },
         },
         devOptions: { enabled: false },
@@ -25,6 +67,7 @@ export default defineConfig({
           runtimeCaching: [{ urlPattern: ({ request, url }) => request.mode === 'navigate' && !url.pathname.startsWith('/~oauth'), handler: 'NetworkFirst', options: { networkTimeoutSeconds: 3 } }],
         },
       }),
+      staticDistPlugin(),
     ],
   },
   tanstackStart: {
