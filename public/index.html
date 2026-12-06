@@ -1,54 +1,8 @@
 <!doctype html>
-<html lang="id">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Lentera — Bacaan yang menyala saat lampu padam</title>
-<meta name="description" content="Perpustakaan digital offline untuk PDF, TXT, EPUB, DOCX, Markdown, dan HTML.">
-<meta name="theme-color" content="#0b0906">
-<link rel="manifest" href="/manifest.json">
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/icon-180.png">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="/style.css">
-</head>
-<body>
-<div id="library" class="view">
-  <header class="top">
-    <img src="/icon.svg" alt="" class="logo">
-    <div><h1>Lentera</h1><p class="tag">Bacaan yang menyala saat lampu padam.</p></div>
-    <span id="net" class="net"></span>
-  </header>
-  <div class="tools">
-    <input id="search" type="search" placeholder="Cari judul atau penulis…" aria-label="Cari judul atau penulis">
-    <label class="btn primary">+ Tambah buku<input id="file" type="file" accept=".pdf,.txt,.epub,.docx,.md,.markdown,.html,.htm,application/pdf,application/epub+zip,text/plain,text/markdown,text/html" multiple hidden></label>
-  </div>
-  <p class="formats">PDF · TXT · EPUB · DOCX · MD · HTML</p>
-  <button id="install" class="btn ghost" hidden>Pasang di layar utama</button>
-  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-  <section id="continue" hidden></section>
-  <p id="status" class="muted"></p>
-  <div id="grid" class="grid"></div>
-  <div id="empty" class="empty" hidden><div class="flame"></div><p>Rak masih kosong.<br>Tambahkan PDF, TXT, EPUB, DOCX, MD, atau HTML — setelah itu bisa dibaca kapan pun, tanpa sinyal.</p></div>
-</div>
-
-<div id="reader" class="view" hidden>
-  <header class="rbar">
-    <button id="back" class="icon" aria-label="Kembali">←</button>
-    <div class="rheading"><h2 id="rtitle"></h2><span id="rauthor" hidden></span></div>
-    <button id="tocbtn" class="icon" aria-label="Daftar isi" title="Daftar isi" hidden>☰</button>
-    <button id="fminus" class="icon" aria-label="Perkecil huruf">A−</button>
-    <button id="fplus" class="icon" aria-label="Perbesar huruf">A+</button>
-    <button id="theme" class="icon" aria-label="Ganti mode">◐</button>
-  </header>
-  <main id="page" class="page"></main>
-  <footer class="rfoot"><span id="prog"></span></footer>
-</div>
-<dialog id="toc-dialog" aria-labelledby="toc-title">
-  <div class="toc-head"><div><small>DAFTAR ISI</small><h2 id="toc-title"></h2><p id="toc-author"></p></div><form method="dialog"><button class="icon" aria-label="Tutup daftar isi">✕</button></form></div>
-  <nav id="toc-list" aria-label="Daftar bab"></nav>
-</dialog>
-<script type="module" src="/app.js"></script>
-</body>
-</html>
+<html lang="id"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lentera — Bacaan yang menyala saat lampu padam</title><meta name="description" content="Perpustakaan digital offline untuk PDF, TXT, EPUB, DOCX, Markdown, dan HTML.">
+<meta property="og:title" content="Lentera — Bacaan yang menyala saat lampu padam"><meta property="og:description" content="Perpustakaan digital offline untuk PDF, TXT, EPUB, DOCX, Markdown, dan HTML."><meta property="og:type" content="website"><meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#0b0906"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><link rel="stylesheet" href="/style.css">
+</head><body><script type="module" src="/shell.js"></script></body></html>

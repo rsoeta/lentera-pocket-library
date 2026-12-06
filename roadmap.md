@@ -8,3 +8,7 @@
 - [x] Ubah PDF menjadi pembaca per halaman dengan navigasi besar, zoom cubit, dan mode malam.
 - [x] Simpan halaman PDF terakhir di IndexedDB dan perbarui cache offline.
 - [x] Uji navigasi, zoom, halaman terakhir, dan buka ulang PDF tanpa jaringan dari berkas aplikasi siap terbit.
+- [ ] Tambahkan tab Beranda, Rak, Statistik, Pengaturan dan filter favorit/selesai.
+- [ ] Simpan favorit, durasi aktif, hari baca, dan halaman/bab unik di IndexedDB.
+- [ ] Tampilkan statistik, streak, grafik tujuh hari, serta tiga buku terakhir.
+- [ ] Perbarui cache offline dan uji aturan serta alur nyata.

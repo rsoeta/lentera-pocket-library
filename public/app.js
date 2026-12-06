@@ -1,11 +1,13 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
+import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
+import { registerOffline } from './offline.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
 const DB = new Promise((res, rej) => {
-  const r = indexedDB.open('lentera', 1);
-  r.onupgradeneeded = () => { r.result.createObjectStore('books', { keyPath: 'id' }); r.result.createObjectStore('files'); };
+  const r = indexedDB.open('lentera', 2);
+  r.onupgradeneeded = () => { for (const name of ['books', 'files', 'activity', 'settings']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, name === 'books' ? { keyPath: 'id' } : undefined); };
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 async function tx(store, mode, fn) {
@@ -16,10 +18,33 @@ async function tx(store, mode, fn) {
   });
 }
 const allBooks = () => tx('books', 'readonly', s => s.getAll());
-const putBook = b => tx('books', 'readwrite', s => s.put(b));
+const putBook = b => {
+  if (isFinished(b)) { b.completedAt ||= Date.now(); if (cur?.id === b.id) cur.completedAt ||= b.completedAt; recordActivity({ bookId: b.id, finished: true }); }
+  return tx('books', 'readwrite', s => s.put(b));
+};
 const getFile = id => tx('files', 'readonly', s => s.get(id));
-const settings = JSON.parse(localStorage.getItem('lentera-set') || '{"font":19,"theme":"dark"}');
-const saveSet = () => localStorage.setItem('lentera-set', JSON.stringify(settings));
+const settings = { font: 19, theme: 'dark' };
+const saveSet = () => tx('settings', 'readwrite', s => s.put({ ...settings }, 'reader'));
+let activityQueue = Promise.resolve();
+function recordActivity(event) {
+  activityQueue = activityQueue.then(async () => {
+    const state = await tx('activity', 'readonly', s => s.get('totals')) || emptyActivity();
+    await tx('activity', 'readwrite', s => s.put(applyActivity(state, event), 'totals'));
+  }).catch(error => showNotice(`Statistik belum tersimpan: ${error.message}`, true));
+  return activityQueue;
+}
+let readerReady = false;
+const clock = createReadingClock(recordActivity);
+function syncClock() { if (readerReady && !R.hidden && document.visibilityState === 'visible' && document.hasFocus()) clock.resume(); else clock.pause(); }
+addEventListener('focus', syncClock); addEventListener('blur', () => clock.pause());
+document.addEventListener('visibilitychange', syncClock);
+addEventListener('pagehide', () => { clock.pause(); if (cur) putBook({ ...cur }); });
+addEventListener('pageshow', syncClock);
+setInterval(() => { if (readerReady && document.visibilityState === 'visible' && document.hasFocus()) { clock.flush(); recordActivity({ opened: true }); } }, 10000);
+function openedUnit(unit) {
+  if (!cur) return;
+  cur.lastRead = Date.now(); recordActivity({ bookId: cur.id, opened: true, ...(unit == null ? {} : { unit }) });
+}
 if (navigator.storage?.persist) navigator.storage.persist();
 
 let pdfjs;
@@ -42,17 +67,53 @@ function errorMessage(error, name) {
 }
 
 // ---------- Library ----------
-let books = [];
+let books = [], filter = 'all';
+const view = ({ '/rak.html': 'shelf', '/statistik.html': 'stats', '/pengaturan.html': 'settings' })[location.pathname] || 'home';
+$('#library-content').hidden = !['home', 'shelf'].includes(view);
+$('#statistics').hidden = view !== 'stats'; $('#preferences').hidden = view !== 'settings';
+$('#shelf-heading').textContent = view === 'shelf' ? 'Rak Buku' : 'Beranda';
+$('#shelf-filters').hidden = view !== 'shelf'; $('#all-books').hidden = view !== 'home';
+document.querySelectorAll('#bottom-nav a').forEach(a => { if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); });
+document.querySelectorAll('[data-filter]').forEach(button => { button.onclick = () => { filter = button.dataset.filter; document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b === button))); render(); }; });
 async function render() {
   books = (await allBooks()).sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
   const q = $('#search').value.trim().toLowerCase();
-  const list = books.filter(b => b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q));
-  $('#grid').replaceChildren(...list.map(card));
+  const list = books.filter(b => (b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, filter));
+  $('#grid').replaceChildren(...(view === 'home' && !q ? list.slice(0, 3) : list).map(card));
+  $('#no-matches').hidden = !books.length || !!list.length;
   $('#empty').hidden = books.length > 0;
   $('#status').textContent = books.length ? `${books.length} buku di rak${q ? ` · ${list.length} cocok` : ''}` : '';
   const last = books.find(b => b.lastRead);
-  const c = $('#continue'); c.hidden = !last || !!q;
+  const c = $('#continue'); c.hidden = !last || !!q || view !== 'home';
   if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = last.title; c.onclick = () => openBook(last.id); }
+  if (view === 'stats') await renderStatistics();
+}
+async function renderStatistics() {
+  await activityQueue;
+  const state = await tx('activity', 'readonly', s => s.get('totals')) || emptyActivity();
+  const summary = summarizeActivity(state);
+  $('#stat-finished').textContent = summary.finished.toLocaleString('id-ID');
+  $('#stat-hours').textContent = summary.hours.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  $('#stat-pages').textContent = summary.pages.toLocaleString('id-ID');
+  $('#stat-streak').textContent = `${summary.streak} hari beruntun`;
+  const max = Math.max(1, ...summary.days.map(d => d.minutes));
+  $('#read-chart').setAttribute('aria-label', summary.days.map(d => `${d.label} ${d.key}: ${d.minutes.toFixed(1)} menit`).join(', '));
+  $('#read-chart').replaceChildren(...summary.days.map(day => {
+    const col = document.createElement('div'); col.className = 'chart-column'; col.title = `${day.key}: ${day.minutes.toFixed(1)} menit`;
+    const value = document.createElement('span'); value.className = 'chart-value'; value.textContent = day.minutes < 1 && day.minutes > 0 ? '<1' : String(Math.round(day.minutes));
+    const track = document.createElement('div'); track.className = 'chart-track';
+    const bar = document.createElement('div'); bar.className = 'chart-bar'; bar.style.height = `${day.minutes / max * 100}%`; track.append(bar);
+    const label = document.createElement('span'); label.textContent = day.label; col.append(value, track, label); return col;
+  }));
+  const recent = books.filter(b => b.lastRead).sort((a, b) => b.lastRead - a.lastRead).slice(0, 3);
+  $('#recent-empty').hidden = recent.length > 0;
+  $('#recent-list').replaceChildren(...recent.map(book => {
+    const row = document.createElement('button'); row.className = 'recent-book'; row.onclick = () => openBook(book.id);
+    const title = document.createElement('strong'); title.textContent = book.title;
+    const percent = document.createElement('span'); percent.textContent = `${Math.round((book.progress || 0) * 100)}%`;
+    const bar = document.createElement('div'); bar.className = 'bar'; const fill = document.createElement('i'); fill.style.width = `${(book.progress || 0) * 100}%`; bar.append(fill);
+    row.append(title, percent, bar); return row;
+  }));
 }
 function card(b) {
   const el = document.createElement('div'); el.className = 'book';
@@ -65,13 +126,22 @@ function card(b) {
   }
   const badge = document.createElement('span'); badge.className = `type-badge type-${b.type}`; badge.textContent = TYPE_ICONS[b.type] || '▥'; badge.title = TYPE_NAMES[b.type] || b.type; badge.setAttribute('aria-label', TYPE_NAMES[b.type] || b.type);
   cov.append(badge);
+  if (isFinished(b)) { const complete = document.createElement('span'); complete.className = 'finished-badge'; complete.textContent = '✓ Selesai'; cov.append(complete); }
   const h = document.createElement('h3'); h.textContent = b.title;
   const m = document.createElement('div'); m.className = 'meta'; m.textContent = `${b.author ? `${b.author} · ` : ''}${TYPE_NAMES[b.type] || b.type.toUpperCase()} · ${(b.size / 1048576).toFixed(1)} MB`;
   const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = `<i style="width:${(b.progress || 0) * 100}%"></i>`;
   const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + b.title);
+  const favorite = document.createElement('button'); favorite.className = 'favorite'; favorite.textContent = b.favorite ? '♥' : '♡';
+  favorite.setAttribute('aria-label', 'Favorit ' + b.title); favorite.setAttribute('aria-pressed', String(!!b.favorite)); favorite.title = 'Favorit';
+  favorite.onclick = async e => {
+    e.stopPropagation(); favorite.disabled = true;
+    try { b.favorite = !b.favorite; await putBook({ ...b }); favorite.textContent = b.favorite ? '♥' : '♡'; favorite.setAttribute('aria-pressed', String(b.favorite)); favorite.classList.toggle('favorite-pop', b.favorite); if (filter === 'favorite') render(); }
+    catch (error) { b.favorite = !b.favorite; showNotice(`Favorit belum tersimpan: ${error.message}`, true); }
+    finally { favorite.disabled = false; }
+  };
   del.onclick = async e => { e.stopPropagation(); if (!confirm(`Hapus "${b.title}"?`)) return;
     await tx('books', 'readwrite', s => s.delete(b.id)); await tx('files', 'readwrite', s => s.delete(b.id)); render(); };
-  el.append(cov, h, m, bar, del); el.onclick = () => openBook(b.id);
+  el.append(cov, h, m, bar, del, favorite); el.onclick = () => openBook(b.id);
   return el;
 }
 $('#search').oninput = render;
@@ -112,10 +182,11 @@ function applyTheme() { R.classList.toggle('night', settings.theme === 'night');
   document.querySelector('meta[name=theme-color]').content = settings.theme === 'night' ? '#000000' : settings.theme === 'light' ? '#f6ecd8' : '#0b0906'; }
 async function openBook(id, push = true) {
   try {
+    clock.pause(); readerReady = false;
     clearTimeout(saveT); pdfReader?.destroy(); pdfReader = null; epubBook = null;
     cur = books.find(b => b.id === id) || (await allBooks()).find(b => b.id === id); if (!cur) throw new BookFormatError('Buku tidak ditemukan di rak.');
     if (push) history.pushState({ book: id }, '', '#baca');
-    $('#library').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
+    $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
     $('#tocbtn').hidden = cur.type !== 'epub'; $('#prog').textContent = ''; applyTheme();
     R.classList.toggle('pdf-reading', cur.type === 'pdf');
@@ -133,9 +204,11 @@ async function openBook(id, push = true) {
     } else {
       const content = await readableContent(cur, data); P.innerHTML = content.html; restore();
     }
+    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock();
   } catch (error) { showReaderError(error); }
 }
 function showReaderError(error) {
+  clock.pause(); readerReady = false;
   pdfReader?.destroy(); pdfReader = null; R.classList.remove('pdf-reading');
   R.hidden = false; $('#library').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
   P.className = 'page rich'; P.replaceChildren();
@@ -146,7 +219,7 @@ function showReaderError(error) {
   const back = document.createElement('button'); back.className = 'btn'; back.textContent = 'Kembali ke rak'; back.onclick = closeReader;
   box.append(h, p, retry, back); P.append(box);
 }
-function restore() { requestAnimationFrame(() => { const h = document.documentElement.scrollHeight - innerHeight; scrollTo(0, (cur.progress || 0) * h); progress(); }); }
+function restore() { requestAnimationFrame(() => { if (!cur || R.hidden) return; const h = document.documentElement.scrollHeight - innerHeight; scrollTo(0, (cur.progress || 0) * h); cur.progress = progress() || 0; putBook({ ...cur }); }); }
 async function renderPdf(blob) {
   const book = cur; const lib = await loadPdf();
   const doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
@@ -154,7 +227,7 @@ async function renderPdf(blob) {
   scrollTo(0, 0);
   pdfReader = createPdfReader(P, doc, book, (page, total) => {
     if (cur?.id !== book.id) return;
-    cur = rememberPdfPage(cur, page, total); putBook({ ...cur }); progress();
+    cur = rememberPdfPage(cur, page, total); openedUnit(page); putBook({ ...cur }); progress();
   }, showReaderError);
   await pdfReader.show(pdfReader.page);
 }
@@ -173,6 +246,7 @@ function showEpubChapter(index, keepPosition = false) {
   const chapter = epubBook.chapters[index]; if (!chapter) return;
   if (!keepPosition) { cur.chapterProgress = 0; scrollTo(0, 0); }
   cur.chapter = index; P.className = 'page rich'; P.style.fontSize = settings.font + 'px';
+  openedUnit(index);
   P.innerHTML = `<div class="chapter-kicker">Bab ${index + 1} dari ${epubBook.chapters.length}</div>${chapter.html}`;
   const nav = document.createElement('nav'); nav.className = 'chapter-nav'; nav.setAttribute('aria-label', 'Pindah bab');
   const prev = document.createElement('button'); prev.className = 'btn'; prev.textContent = '← Bab sebelumnya'; prev.disabled = index === 0; prev.onclick = () => showEpubChapter(index - 1);
@@ -189,13 +263,13 @@ function progress() {
     return cur.progress || 0;
   }
   const h = document.documentElement.scrollHeight - innerHeight;
-  const within = h > 0 ? Math.min(1, scrollY / h) : cur.type === 'epub' ? 1 : 0;
+  const within = h > 0 ? Math.min(1, Math.max(0, scrollY) / h) : 1;
   if (cur.type === 'epub' && epubBook) {
     const r = Math.min(1, ((cur.chapter || 0) + within) / epubBook.chapters.length);
     $('#prog').textContent = `Bab ${(cur.chapter || 0) + 1}/${epubBook.chapters.length} · ${Math.round(r * 100)}%`;
     return r;
   }
-  const r = h > 0 ? within : 0;
+  const r = within;
   $('#prog').textContent = `${Math.round(r * 100)}%`;
   return r;
 }
@@ -206,8 +280,8 @@ function setFont(d) { if (!cur || cur.type === 'pdf') return; settings.font = Ma
   P.style.fontSize = settings.font + 'px'; cur.type === 'epub' ? showEpubChapter(cur.chapter || 0, true) : restore(); }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
 $('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
-function closeReader() { clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
-  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; scrollTo(0, 0); render(); }
+function closeReader() { clock.pause(); readerReady = false; clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; scrollTo(0, 0); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) : closeReader());
 
@@ -217,14 +291,7 @@ addEventListener('online', net); addEventListener('offline', net); net();
 let deferred; addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; $('#install').hidden = false; });
 $('#install').onclick = async () => { deferred?.prompt(); await deferred?.userChoice; deferred = null; $('#install').hidden = true; };
 
-const host = location.hostname.toLowerCase();
-const isPreview = window.top !== window.self || /^(id-preview|preview)(-[a-z0-9]+)?--/.test(host) && /\.(lovable\.app|gpt-eng\.com|gptengineer\.run)$/.test(host)
-  || /(^|\.)lovableproject(-dev)?\.com$/.test(host) || /(^|\.)beta\.lovable\.dev$/.test(host) || /^project--.*-dev\.lovable\.app$/.test(host)
-  || new URLSearchParams(location.search).has('sw');
-if ('serviceWorker' in navigator) {
-  if (isPreview) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.active?.scriptURL.endsWith('/sw.js') && r.unregister()));
-  else navigator.serviceWorker.register('/sw.js');
-}
+registerOffline().catch(error => console.warn('[Lentera offline]', error));
 async function seed() {
   if (localStorage.getItem('lentera-seeded')) return;
   const { default: list } = await import('/seed.js');
@@ -233,4 +300,18 @@ async function seed() {
     await putBook({ id, title: b.title, type: 'txt', size: new Blob([b.text]).size, added: Date.now() - i, progress: 0 }); }
   localStorage.setItem('lentera-seeded', '1');
 }
-seed().catch(error => showNotice(`Buku contoh tidak dapat dimuat: ${error.message}`, true)).finally(render);
+async function initialize() {
+  let saved = await tx('settings', 'readonly', s => s.get('reader'));
+  if (!saved) { try { saved = JSON.parse(localStorage.getItem('lentera-set') || 'null'); } catch {} }
+  if (saved) Object.assign(settings, saved); await saveSet();
+  $('#font-setting').value = settings.font; $('#font-value').textContent = `${settings.font} px`;
+  document.querySelectorAll('[data-theme]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.theme === settings.theme));
+    button.onclick = () => { settings.theme = button.dataset.theme; saveSet(); document.querySelectorAll('[data-theme]').forEach(b => b.setAttribute('aria-pressed', String(b === button))); };
+  });
+  $('#font-setting').oninput = e => { settings.font = Number(e.target.value); $('#font-value').textContent = `${settings.font} px`; saveSet(); };
+  await seed();
+  for (const book of await allBooks()) if (isFinished(book)) await putBook(book);
+  await render();
+}
+initialize().catch(error => showNotice(`Lentera tidak dapat memuat penyimpanan: ${error.message}`, true));

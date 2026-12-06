@@ -31,6 +31,8 @@ use the editor.
 
 ## Lentera
 - The app is vanilla HTML/CSS/JS in public/ (index.html, app.js, style.css, manifest.json, sw.js); the React "/" route only redirects to /index.html. Why: user required vanilla files.
-- Format parsing lives in public/formats.js; PDF uses pdf.js, EPUB uses vendored epub.js with JSZip fallback (user required these libs), DOCX uses fflate, all from public/vendor so every reader works offline. Bump CACHE in sw.js when shell files change.
-- sw.js registration is skipped in Lovable preview/iframe hosts to avoid stale previews.
+- Format parsing lives in public/formats.js; PDF uses pdf.js, EPUB uses vendored epub.js with JSZip fallback, DOCX uses fflate, all from public/vendor so every reader works offline.
+- Offline shell caching uses vite-plugin-pwa generateSW at /sw.js and public/offline.js as its only guarded registrar; development/preview do not register, preventing stale previews.
 - PDF reading uses public/pdf-reader.js with a single pdf.js canvas and vendored Panzoom; persist exact page numbers on successful renders in IndexedDB so zoom and resizing never change reading position.
+- The vanilla screens are separate static HTML documents with shared public/shell.js markup; each owns head metadata, preserving lightweight offline navigation without a React UI.
+- Reading activity uses an IndexedDB activity store with serialized updates and public/activity.js rules; unique PDF pages/EPUB chapters and visibility-aware sessions prevent duplicate or background counting.

@@ -8,8 +8,20 @@
 // hosting already compresses at the edge.
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
+  vite: {
+    plugins: [
+      { name: 'lentera-offline-build-flag', apply: 'build', generateBundle() { this.emitFile({ type: 'asset', fileName: 'offline-enabled.json', source: '{"production":true}' }); } },
+      VitePWA({ strategies: 'generateSW', outDir: 'dist/client', filename: 'sw.js', injectRegister: null, registerType: 'autoUpdate', manifest: false,
+        devOptions: { enabled: false },
+        workbox: { navigateFallback: null, globPatterns: ['**/*.{js,mjs,css,json,png,svg,ico}'], globIgnores: ['sw.js'], maximumFileSizeToCacheInBytes: 10000000, cleanupOutdatedCaches: true,
+          runtimeCaching: [{ urlPattern: ({ request, url }) => request.mode === 'navigate' && !url.pathname.startsWith('/~oauth'), handler: 'NetworkFirst', options: { networkTimeoutSeconds: 3 } }],
+        },
+      }),
+    ],
+  },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
