@@ -82,7 +82,7 @@ async function render() {
   $('#grid').replaceChildren(...(view === 'home' && !q ? list.slice(0, 3) : list).map(card));
   $('#no-matches').hidden = !books.length || !!list.length;
   $('#empty').hidden = books.length > 0;
-  $('#status').textContent = books.length ? `${books.length} buku di rak${q ? ` · ${list.length} cocok` : ''}` : '';
+  $('#status').textContent = books.length ? `${books.length} buku di rak${q || filter !== 'all' ? ` · ${list.length} cocok` : ''}` : '';
   const last = books.find(b => b.lastRead);
   const c = $('#continue'); c.hidden = !last || !!q || view !== 'home';
   if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = last.title; c.onclick = () => openBook(last.id); }
@@ -210,7 +210,7 @@ async function openBook(id, push = true) {
 function showReaderError(error) {
   clock.pause(); readerReady = false;
   pdfReader?.destroy(); pdfReader = null; R.classList.remove('pdf-reading');
-  R.hidden = false; $('#library').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
+  R.hidden = false; $('#library').hidden = true; $('#bottom-nav').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
   P.className = 'page rich'; P.replaceChildren();
   const box = document.createElement('section'); box.className = 'reader-error';
   const h = document.createElement('h1'); h.textContent = 'Buku tidak dapat dibuka';

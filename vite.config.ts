@@ -14,9 +14,14 @@ export default defineConfig({
   vite: {
     plugins: [
       { name: 'lentera-offline-build-flag', apply: 'build', generateBundle() { this.emitFile({ type: 'asset', fileName: 'offline-enabled.json', source: '{"production":true}' }); } },
-      VitePWA({ strategies: 'generateSW', outDir: 'dist/client', filename: 'sw.js', injectRegister: null, registerType: 'autoUpdate', manifest: false,
+      VitePWA({ strategies: 'generateSW', filename: 'sw.js', injectRegister: null, registerType: 'autoUpdate', manifest: false,
+        integration: {
+          configureOptions(viteConfig, options) {
+            options.outDir = viteConfig.environments?.client?.build?.outDir || 'dist/client';
+          },
+        },
         devOptions: { enabled: false },
-        workbox: { navigateFallback: null, globPatterns: ['**/*.{js,mjs,css,json,png,svg,ico}'], globIgnores: ['sw.js'], maximumFileSizeToCacheInBytes: 10000000, cleanupOutdatedCaches: true,
+        workbox: { navigateFallback: null, globPatterns: ['**/*.{js,mjs,css,json,png,svg,ico}'], globIgnores: ['sw.js', 'workbox-*.js'], maximumFileSizeToCacheInBytes: 10000000, cleanupOutdatedCaches: true,
           runtimeCaching: [{ urlPattern: ({ request, url }) => request.mode === 'navigate' && !url.pathname.startsWith('/~oauth'), handler: 'NetworkFirst', options: { networkTimeoutSeconds: 3 } }],
         },
       }),
