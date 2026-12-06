@@ -203,16 +203,17 @@ let books = [], booksLoaded = false, filter = 'all', selectedCategory = readSave
 let cleanupGridCards = () => {}, cleanupStatCards = () => {};
 const smoothScroll = initSmoothScroll();
 initFastScrollGuard();
-const VIEW_PATHS = { shelf: '/', favorite: '/rak.html#favorit', stats: '/statistik.html', settings: '/pengaturan.html' };
+const VIEW_PATHS = { shelf: '/', favorite: '/rak.html#favorit', stats: '/statistik.html', target: '/rak.html#target', settings: '/pengaturan.html' };
 function pathToView(pathname = location.pathname, hash = location.hash) {
   if (pathname === '/statistik.html' || pathname === '/statistik') return 'stats';
   if (pathname === '/pengaturan.html' || pathname === '/pengaturan') return 'settings';
+  if (hash === '#target') return 'target';
   if (hash === '#favorit') return 'favorite';
   return 'shelf';
 }
 if (location.pathname === '/index.html') history.replaceState(history.state, '', '/' + location.search + location.hash);
 let view = pathToView(location.pathname, location.hash);
-const viewScroll = { shelf: 0, favorite: 0, stats: 0, settings: 0 };
+const viewScroll = { shelf: 0, favorite: 0, stats: 0, target: 0, settings: 0 };
 const cardCache = new Map();
 function cardSignature(b, isLastRead) {
   return [
@@ -258,9 +259,10 @@ const themePill = initMenuPill($('#theme-options'), { activeSelector: 'button[ar
 const statsRangePill = initMenuPill($('#stats-range'), { activeSelector: 'button[aria-pressed="true"]' });
 function applyViewState(nextView, { animate = false } = {}) {
   view = nextView;
-  const activePanel = view === 'stats' ? $('#statistics') : view === 'settings' ? $('#preferences') : $('#library-content');
+  const activePanel = view === 'stats' ? $('#statistics') : view === 'target' ? $('#target-view') : view === 'settings' ? $('#preferences') : $('#library-content');
   $('#library-content').hidden = !['shelf', 'favorite'].includes(view);
   $('#statistics').hidden = view !== 'stats';
+  if ($('#target-view')) $('#target-view').hidden = view !== 'target';
   $('#preferences').hidden = view !== 'settings';
   $('#shelf-heading').textContent = view === 'favorite' ? 'Buku Favorit' : 'Rak Buku';
   $('#shelf-filters').hidden = view !== 'shelf';
@@ -297,12 +299,8 @@ function launchGoalConfetti() {
   document.body.append(layer);
   setTimeout(() => layer.remove(), 1550);
 }
-function renderGoalCalendar(summary) {
-  const host = $('#stats-goal-calendar');
-  if (!host) return;
-  if ($('#stats-goal-days')) $('#stats-goal-days').textContent = `Target tercapai ${summary.daysAchieved} dari 7 hari`;
-  if ($('#stats-goal-avg')) $('#stats-goal-avg').textContent = `Rata-rata baca per hari minggu ini: ${summary.averageMinutes} menit`;
-  host.replaceChildren(...summary.weekDays.map(day => {
+function buildGoalDayNodes(summary) {
+  return summary.weekDays.map(day => {
     const col = document.createElement('div');
     col.className = day.isToday ? 'goal-day is-today' : 'goal-day';
     col.title = `${day.label} (${day.key}): ${Math.round(day.minutes)} menit`;
@@ -314,28 +312,40 @@ function renderGoalCalendar(summary) {
     label.textContent = day.label;
     col.append(dot, label);
     return col;
-  }));
+  });
+}
+function renderGoalCalendar(summary) {
+  for (const prefix of ['stats', 'target']) {
+    const daysEl = $(`#${prefix}-goal-days`);
+    if (daysEl) daysEl.textContent = `Target tercapai ${summary.daysAchieved} dari 7 hari`;
+    const avgEl = $(`#${prefix}-goal-avg`);
+    if (avgEl) avgEl.textContent = `Rata-rata baca per hari minggu ini: ${summary.averageMinutes} menit`;
+    const host = $(`#${prefix}-goal-calendar`);
+    if (host) host.replaceChildren(...buildGoalDayNodes(summary));
+  }
 }
 function refreshDailyGoalUi({ allowCelebrate = false } = {}) {
   const g = summarizeDailyGoal(cachedReadingStats, dailyGoal);
   const cardEl = $('#daily-goal-card');
   if (cardEl) cardEl.hidden = view !== 'shelf';
-  if ($('#goal-heading')) $('#goal-heading').textContent = `🎯 Target Hari Ini: ${g.targetMinutes} menit`;
-  if ($('#goal-streak-pill')) $('#goal-streak-pill').textContent = `🔥 ${g.streak} hari berturut-turut`;
-  if ($('#goal-progressbar')) $('#goal-progressbar').setAttribute('aria-valuenow', String(g.percent));
-  if ($('#goal-progress-fill')) $('#goal-progress-fill').style.width = `${g.percent}%`;
-  if ($('#goal-progress-text')) $('#goal-progress-text').textContent = `${g.roundedMinutes} / ${g.targetMinutes} menit (${g.percent}%)`;
-  if ($('#goal-motivation')) $('#goal-motivation').textContent = g.motivation;
-  const resetEl = $('#goal-reset-note');
-  if (resetEl) {
-    resetEl.hidden = !g.streakResetNote;
-    if (g.streakResetNote) resetEl.textContent = g.streakResetNote;
-  }
-  const contBtn = $('#goal-continue-btn');
-  if (contBtn) {
-    const targetBook = books.find(b => b.lastRead) || books[0];
-    contBtn.hidden = !targetBook;
-    contBtn.onclick = targetBook ? () => openBook(targetBook.id) : null;
+  const targetBook = books.find(b => b.lastRead) || books[0];
+  for (const prefix of ['goal', 'target']) {
+    if ($(`#${prefix}-heading`)) $(`#${prefix}-heading`).textContent = `🎯 Target Hari Ini: ${g.targetMinutes} menit`;
+    if ($(`#${prefix}-streak-pill`)) $(`#${prefix}-streak-pill`).textContent = `🔥 ${g.streak} hari berturut-turut`;
+    if ($(`#${prefix}-progressbar`)) $(`#${prefix}-progressbar`).setAttribute('aria-valuenow', String(g.percent));
+    if ($(`#${prefix}-progress-fill`)) $(`#${prefix}-progress-fill`).style.width = `${g.percent}%`;
+    if ($(`#${prefix}-progress-text`)) $(`#${prefix}-progress-text`).textContent = `${g.roundedMinutes} / ${g.targetMinutes} menit (${g.percent}%)`;
+    if ($(`#${prefix}-motivation`)) $(`#${prefix}-motivation`).textContent = g.motivation;
+    const resetEl = $(`#${prefix}-reset-note`);
+    if (resetEl) {
+      resetEl.hidden = !g.streakResetNote;
+      if (g.streakResetNote) resetEl.textContent = g.streakResetNote;
+    }
+    const contBtn = $(`#${prefix}-continue-btn`);
+    if (contBtn) {
+      contBtn.hidden = !targetBook;
+      contBtn.onclick = targetBook ? () => openBook(targetBook.id) : null;
+    }
   }
   renderGoalCalendar(g);
 
@@ -430,6 +440,8 @@ function switchView(nextView, { push = true } = {}) {
     if (view === 'shelf') filterPill.update(true);
   } else if (view === 'stats') {
     void renderStatistics();
+  } else if (view === 'target') {
+    refreshDailyGoalUi();
   } else if (view === 'settings') {
     themePill.update(true);
   }
@@ -442,6 +454,10 @@ document.querySelectorAll('#bottom-nav a[data-view]').forEach(link => {
     e.preventDefault();
     switchView(link.dataset.view, { push: true });
   });
+});
+$('#nav-add-book')?.addEventListener('click', e => {
+  e.stopPropagation();
+  $('#file')?.click();
 });
 $('#all-books')?.addEventListener('click', e => {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -1025,6 +1041,7 @@ $('#file').onchange = async e => {
     } catch (error) { errors.push(errorMessage(error, f.name)); }
   }
   await render();
+  if (added && view !== 'shelf') switchView('shelf', { push: true });
   if (errors.length) showNotice(errors.join(' '), true);
   else if (added) showNotice(`${added} buku tersimpan di perangkat dan siap dibaca offline.`);
 };
