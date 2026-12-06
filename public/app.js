@@ -33,6 +33,16 @@ import {
   makeReadingStatId,
   summarizeCategoryStats,
 } from './reading-stats.js';
+import {
+  buildReminderMessage,
+  clampTargetMinutes,
+  DEFAULT_DAILY_GOAL,
+  GOAL_PRESETS,
+  normalizeDailyGoal,
+  normalizeReminderTime,
+  shouldSendDailyReminder,
+  summarizeDailyGoal,
+} from './daily-goal.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -59,6 +69,9 @@ const getCachedTranslation = key => tx('translations', 'readonly', s => s.get(ke
 const putCachedTranslation = (key, val) => tx('translations', 'readwrite', s => s.put(val, key)).catch(() => undefined);
 const settings = { font: 19, translateTarget: 'id', autoTranslate: false };
 const saveSet = () => tx('settings', 'readwrite', s => s.put({ ...settings }, 'reader'));
+let dailyGoal = { ...DEFAULT_DAILY_GOAL };
+let cachedReadingStats = [];
+const saveDailyGoal = () => tx('settings', 'readwrite', s => s.put({ ...dailyGoal }, 'dailyGoal'));
 let activityQueue = Promise.resolve();
 function recordActivity(event) {
   activityQueue = activityQueue.then(async () => {
@@ -66,6 +79,11 @@ function recordActivity(event) {
     await tx('activity', 'readwrite', s => s.put(applyActivity(state, event), 'totals'));
   }).catch(error => showNotice(`Statistik belum tersimpan: ${error.message}`, true));
   return activityQueue;
+}
+function upsertCachedReadingStat(next) {
+  const idx = cachedReadingStats.findIndex(r => r.id === next.id);
+  if (idx >= 0) cachedReadingStats[idx] = next;
+  else cachedReadingStats.push(next);
 }
 function recordReadingStat({ bookId, minutesDelta = 0, pagesDelta = 0, categories = [] }) {
   if (!bookId || (minutesDelta <= 0 && pagesDelta <= 0)) return activityQueue;
@@ -75,6 +93,8 @@ function recordReadingStat({ bookId, minutesDelta = 0, pagesDelta = 0, categorie
     const existing = await tx('readingStats', 'readonly', s => s.get(statId));
     const next = applyReadingStatDelta(existing, { bookId, date, minutesDelta, pagesDelta, categories });
     await tx('readingStats', 'readwrite', s => s.put(next));
+    upsertCachedReadingStat(next);
+    if (minutesDelta > 0) refreshDailyGoalUi({ allowCelebrate: true });
   }).catch(() => {});
   return activityQueue;
 }
@@ -217,6 +237,95 @@ function applyViewState(nextView, { animate = false } = {}) {
   });
   if (animate) playTabEnter(activePanel);
 }
+let goalToastTimer;
+function showGoalToast(message) {
+  clearTimeout(goalToastTimer);
+  const toast = $('#goal-toast');
+  if (!toast || !message) return;
+  toast.textContent = message;
+  toast.hidden = false;
+  goalToastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
+}
+function launchGoalConfetti() {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+  const layer = document.createElement('div');
+  layer.className = 'goal-confetti-layer';
+  layer.setAttribute('aria-hidden', 'true');
+  const colors = ['#ffb21a', '#2ecc71', '#9b6dff', '#3b9eff', '#ff5252', '#ffe08a'];
+  for (let i = 0; i < 22; i++) {
+    const piece = document.createElement('i');
+    piece.className = 'confetti-piece';
+    piece.style.left = `${(i / 22) * 100 + ((i % 3) - 1) * 2}%`;
+    piece.style.background = colors[i % colors.length];
+    piece.style.animationDelay = `${(i % 6) * 60}ms`;
+    layer.append(piece);
+  }
+  document.body.append(layer);
+  setTimeout(() => layer.remove(), 1550);
+}
+function renderGoalCalendar(summary) {
+  const host = $('#stats-goal-calendar');
+  if (!host) return;
+  if ($('#stats-goal-days')) $('#stats-goal-days').textContent = `Target tercapai ${summary.daysAchieved} dari 7 hari`;
+  if ($('#stats-goal-avg')) $('#stats-goal-avg').textContent = `Rata-rata baca per hari minggu ini: ${summary.averageMinutes} menit`;
+  host.replaceChildren(...summary.weekDays.map(day => {
+    const col = document.createElement('div');
+    col.className = day.isToday ? 'goal-day is-today' : 'goal-day';
+    col.title = `${day.label} (${day.key}): ${Math.round(day.minutes)} menit`;
+    const dot = document.createElement('span');
+    dot.className = `goal-dot ${day.status}`;
+    dot.setAttribute('aria-label', `${day.label}: ${Math.round(day.minutes)} menit`);
+    const label = document.createElement('span');
+    label.className = 'goal-day-label';
+    label.textContent = day.label;
+    col.append(dot, label);
+    return col;
+  }));
+}
+function refreshDailyGoalUi({ allowCelebrate = false } = {}) {
+  const g = summarizeDailyGoal(cachedReadingStats, dailyGoal);
+  const cardEl = $('#daily-goal-card');
+  if (cardEl) cardEl.hidden = view !== 'shelf';
+  if ($('#goal-heading')) $('#goal-heading').textContent = `🎯 Target Hari Ini: ${g.targetMinutes} menit`;
+  if ($('#goal-streak-pill')) $('#goal-streak-pill').textContent = `🔥 ${g.streak} hari berturut-turut`;
+  if ($('#goal-progressbar')) $('#goal-progressbar').setAttribute('aria-valuenow', String(g.percent));
+  if ($('#goal-progress-fill')) $('#goal-progress-fill').style.width = `${g.percent}%`;
+  if ($('#goal-progress-text')) $('#goal-progress-text').textContent = `${g.roundedMinutes} / ${g.targetMinutes} menit (${g.percent}%)`;
+  if ($('#goal-motivation')) $('#goal-motivation').textContent = g.motivation;
+  const resetEl = $('#goal-reset-note');
+  if (resetEl) {
+    resetEl.hidden = !g.streakResetNote;
+    if (g.streakResetNote) resetEl.textContent = g.streakResetNote;
+  }
+  const contBtn = $('#goal-continue-btn');
+  if (contBtn) {
+    const targetBook = books.find(b => b.lastRead) || books[0];
+    contBtn.hidden = !targetBook;
+    contBtn.onclick = targetBook ? () => openBook(targetBook.id) : null;
+  }
+  renderGoalCalendar(g);
+
+  if (allowCelebrate && g.achievedToday && dailyGoal.celebratedDate !== g.todayKey) {
+    dailyGoal.celebratedDate = g.todayKey;
+    void saveDailyGoal();
+    launchGoalConfetti();
+    showGoalToast('🎉 Target Hari Ini Tercapai!');
+  }
+  return g;
+}
+function checkDailyReminder() {
+  const g = summarizeDailyGoal(cachedReadingStats, dailyGoal);
+  if (!shouldSendDailyReminder(dailyGoal, g)) return;
+  dailyGoal.reminderSentDate = g.todayKey;
+  void saveDailyGoal();
+  const msg = buildReminderMessage(g);
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification('Lentera — Pengingat Baca', { body: msg, icon: '/icon-192.png' });
+    } catch {}
+  }
+  showGoalToast(msg);
+}
 function renderCategoryBar(baseList) {
   const bar = $('#category-bar');
   if (!bar) return;
@@ -269,6 +378,7 @@ function renderGridFromCache({ animateGrid = false } = {}) {
   $('#status').textContent = books.length ? `${books.length} buku di rak${q || activeFilter !== 'all' || selectedCategory !== 'Semua' ? ` · ${list.length} cocok` : ''}` : '';
   const c = $('#continue'); c.hidden = !last || !!q || view !== 'shelf';
   if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = getDisplayTitle(last); c.onclick = () => openBook(last.id); }
+  refreshDailyGoalUi();
 }
 function switchView(nextView, { push = true } = {}) {
   if (!VIEW_PATHS[nextView]) nextView = 'shelf';
@@ -408,6 +518,8 @@ async function renderStatistics() {
     tx('activity', 'readonly', s => s.get('totals')),
     allReadingStats(),
   ]);
+  cachedReadingStats = statRecords;
+  refreshDailyGoalUi();
   const summary = summarizeActivity(state || emptyActivity());
   const catSummary = summarizeCategoryStats(statRecords, books, {
     range: statsRange,
@@ -1618,10 +1730,58 @@ async function initialize() {
     await activityQueue;
     await tx('readingStats', 'readwrite', s => s.clear());
     await tx('activity', 'readwrite', s => s.put(emptyActivity(), 'totals'));
+    cachedReadingStats = [];
     seenUnitsInSession.clear();
+    refreshDailyGoalUi();
     if (view === 'stats') await renderStatistics();
     showNotice('Statistik baca berhasil direset.');
   });
+  const savedGoal = await tx('settings', 'readonly', s => s.get('dailyGoal')).catch(() => null);
+  dailyGoal = normalizeDailyGoal(savedGoal);
+  cachedReadingStats = await allReadingStats();
+  const syncDailyGoalSettingsUi = () => {
+    document.querySelectorAll('[data-goal-preset]').forEach(btn => {
+      const val = Number(btn.dataset.goalPreset);
+      btn.setAttribute('aria-pressed', String(val === dailyGoal.targetMinutes));
+    });
+    if ($('#goal-custom-input')) $('#goal-custom-input').value = String(dailyGoal.targetMinutes);
+    if ($('#goal-reminder-toggle')) {
+      $('#goal-reminder-toggle').setAttribute('aria-pressed', String(Boolean(dailyGoal.reminderEnabled)));
+      $('#goal-reminder-toggle').textContent = dailyGoal.reminderEnabled ? 'ON' : 'OFF';
+    }
+    if ($('#goal-reminder-time')) $('#goal-reminder-time').value = dailyGoal.reminderTime;
+  };
+  const applyTargetChange = rawVal => {
+    dailyGoal.targetMinutes = clampTargetMinutes(rawVal);
+    void saveDailyGoal();
+    syncDailyGoalSettingsUi();
+    refreshDailyGoalUi();
+    showNotice(`Target baca harian diubah ke ${dailyGoal.targetMinutes} menit.`);
+  };
+  document.querySelectorAll('[data-goal-preset]').forEach(btn => {
+    btn.addEventListener('click', () => applyTargetChange(btn.dataset.goalPreset));
+  });
+  $('#goal-custom-save')?.addEventListener('click', () => applyTargetChange($('#goal-custom-input')?.value));
+  $('#goal-custom-input')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); applyTargetChange($('#goal-custom-input')?.value); }
+  });
+  $('#goal-reminder-toggle')?.addEventListener('click', async () => {
+    dailyGoal.reminderEnabled = !dailyGoal.reminderEnabled;
+    if (dailyGoal.reminderEnabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch {}
+    }
+    void saveDailyGoal();
+    syncDailyGoalSettingsUi();
+    checkDailyReminder();
+  });
+  $('#goal-reminder-time')?.addEventListener('change', e => {
+    dailyGoal.reminderTime = normalizeReminderTime(e.target.value);
+    dailyGoal.reminderSentDate = '';
+    void saveDailyGoal();
+    syncDailyGoalSettingsUi();
+    checkDailyReminder();
+  });
+  syncDailyGoalSettingsUi();
   await seed();
   for (const book of await allBooks()) {
     let changed = false;
@@ -1649,6 +1809,9 @@ async function initialize() {
     if (changed || isFinished(updated)) await putBook(updated);
   }
   await render();
+  refreshDailyGoalUi();
+  checkDailyReminder();
+  setInterval(checkDailyReminder, 60000);
   void migrateBookCategoriesInBackground();
 }
 initialize().catch(error => showNotice(`Lentera tidak dapat memuat penyimpanan: ${error.message}`, true));
