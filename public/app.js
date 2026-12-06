@@ -1,7 +1,7 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
 import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
-import { animatePaperSlide, createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initSmoothScroll } from './motion-ui.js';
+import { createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initSmoothScroll, startEpubPaperTurn } from './motion-ui.js';
 import { registerOffline } from './offline.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
@@ -226,7 +226,7 @@ async function openBook(id, push = true) {
     const book = cur;
     if (push) history.pushState({ book: id }, '', '#baca');
     $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
-    readerChrome.suppressScroll(); readerChrome.show(true);
+    readerChrome.suppressScroll(); readerChrome.hold();
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
     $('#tocbtn').hidden = cur.type !== 'epub'; $('#prog').textContent = ''; applyTheme();
     R.classList.toggle('pdf-reading', cur.type === 'pdf');
@@ -251,7 +251,7 @@ async function openBook(id, push = true) {
       if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
       P.innerHTML = content.html; restore();
     }
-    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock();
+    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock(); readerChrome.show(true);
   } catch (error) {
     if (seq === openSeq) showReaderError(error);
   }
@@ -304,6 +304,7 @@ function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dr
   if (!epubBook || !cur) return;
   const chapter = epubBook.chapters[index]; if (!chapter) return;
   const seq = openSeq;
+  const playPaperTurn = turnDir ? startEpubPaperTurn(R, P, turnDir, { startX: dragX }) : null;
   if (!keepPosition && !hash) { cur.chapterProgress = 0; readerChrome.suppressScroll(); smoothScroll.scrollInstant(0); }
   cur.chapter = index; P.className = 'page rich'; P.style.fontSize = settings.font + 'px';
   openedUnit(index);
@@ -318,7 +319,7 @@ function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dr
     .map(n => n.textContent || '').join('').trim();
   P.classList.toggle('cover-page', hasImg && bodyText.length <= 20);
   renderToc(); smoothScroll.resize();
-  if (turnDir) animatePaperSlide(P, turnDir, { startX: dragX });
+  playPaperTurn?.();
   if (hash) {
     requestAnimationFrame(() => {
       if (seq !== openSeq || !cur || R.hidden) return;
@@ -379,6 +380,13 @@ createPaperSwipe(P, {
   getSheet: () => P,
   isDisabled: () => R.hidden || cur?.type !== 'epub' || !epubBook || $('#toc-dialog').open,
   canTurn: dir => Boolean(epubBook && cur && (dir === 1 ? (cur.chapter || 0) < epubBook.chapters.length - 1 : (cur.chapter || 0) > 0)),
+  onDrag: offset => {
+    P.classList.toggle('paper-shadow-right', offset < 0);
+    P.classList.toggle('paper-shadow-left', offset > 0);
+  },
+  onCancel: () => {
+    P.classList.remove('paper-shadow-right', 'paper-shadow-left');
+  },
   onTurn: (dir, dragX) => { showEpubChapter((cur.chapter || 0) + dir, false, '', dir, dragX); },
 });
 document.addEventListener('keydown', e => {
@@ -416,6 +424,7 @@ $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2)
 $('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
 function closeReader() { openSeq++; clock.pause(); readerReady = false; clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
   readerChrome.show(false); P.classList.remove('cover-page');
+  R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
   if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; smoothScroll.resume(); smoothScroll.scrollInstant(0); navPill.update(true); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) : closeReader());

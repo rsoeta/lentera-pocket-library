@@ -440,6 +440,8 @@ export function createPaperSwipe(targetEl, options = {}) {
     getSheet = () => targetEl,
     canTurn = () => false,
     onTurn = () => {},
+    onDrag = null,
+    onCancel = null,
     isDisabled = () => false,
     ignoreSelector = 'a, button, input, select, textarea, label, .rbar, .rfoot, .pdf-toolbar, .chapter-nav, .reader-error',
   } = options;
@@ -449,14 +451,20 @@ export function createPaperSwipe(targetEl, options = {}) {
   let snapAnim = null;
 
   function clearSheet(sheet) {
-    if (!sheet) return;
-    sheet.classList.remove('paper-dragging');
-    sheet.style.transform = '';
+    if (sheet) {
+      sheet.classList.remove('paper-dragging');
+      sheet.style.transform = '';
+    }
+    onCancel?.();
   }
 
   function snapBack(sheet) {
-    if (!sheet) return;
+    if (!sheet) {
+      onCancel?.();
+      return;
+    }
     sheet.classList.remove('paper-dragging');
+    onCancel?.();
     if (prefersReducedMotion() || !sheet.style.transform) {
       sheet.style.transform = '';
       return;
@@ -528,10 +536,12 @@ export function createPaperSwipe(targetEl, options = {}) {
       const offset = allowed ? dx : dx * 0.22;
       start.offset = offset;
       const sheet = getSheet();
+      const width = targetEl.clientWidth || window.innerWidth || 360;
       if (sheet) {
         sheet.classList.add('paper-dragging');
         sheet.style.transform = `translate3d(${offset}px, 0, 0)`;
       }
+      onDrag?.(offset, width);
     }
   }
 
@@ -562,6 +572,7 @@ export function createPaperSwipe(targetEl, options = {}) {
 
       if (canTurn(dir) && (ratio >= 0.2 || velocity >= 0.45)) {
         sheet?.classList.remove('paper-dragging');
+        onCancel?.();
         onTurn(dir, current.offset);
       } else {
         snapBack(sheet);
@@ -599,6 +610,90 @@ export function createPaperSwipe(targetEl, options = {}) {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
     },
+  };
+}
+
+let activeEpubTurnStop = null;
+
+/**
+ * Menyiapkan lapisan ghost kertas keluar sebelum konten EPUB diganti, lalu mengembalikan
+ * fungsi `play()` untuk memutar animasi geser kertas berlapis ala Google Play Books.
+ */
+export function startEpubPaperTurn(readerEl, pageEl, dir, { startX = 0, duration = 0.36 } = {}) {
+  activeEpubTurnStop?.();
+  activeEpubTurnStop = null;
+
+  if (!readerEl || !pageEl || !dir) return () => {};
+  pageEl.classList.remove('paper-dragging', 'paper-turn-active', 'paper-shadow-left', 'paper-shadow-right');
+  pageEl.style.transform = '';
+
+  if (prefersReducedMotion()) return () => {};
+
+  const stage = document.createElement('div');
+  stage.className = 'epub-paper-stage';
+  stage.setAttribute('aria-hidden', 'true');
+
+  const veil = document.createElement('div');
+  veil.className = 'paper-veil';
+
+  const ghost = document.createElement('div');
+  ghost.className = 'epub-paper-ghost';
+  if (dir < 0) ghost.classList.add('under');
+  else ghost.classList.add('paper-shadow-right');
+
+  const clone = pageEl.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.querySelectorAll?.('[id]').forEach(el => el.removeAttribute('id'));
+  clone.classList.remove('paper-dragging', 'paper-turn-active', 'paper-shadow-left', 'paper-shadow-right');
+  clone.style.transform = '';
+  clone.style.opacity = '';
+  clone.style.marginTop = `${-(window.scrollY || 0)}px`;
+  ghost.append(clone);
+
+  if (dir > 0 && startX) {
+    ghost.style.transform = `translate3d(${startX}px, 0, 0)`;
+  }
+
+  stage.append(veil, ghost);
+  readerEl.append(stage);
+
+  let anims = [];
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    for (const anim of anims) { try { anim?.stop?.(); } catch {} }
+    anims = [];
+    stage.remove();
+    pageEl.classList.remove('paper-dragging', 'paper-turn-active', 'paper-shadow-left', 'paper-shadow-right');
+    pageEl.style.transform = '';
+    pageEl.style.scale = '';
+    if (activeEpubTurnStop === cleanup) activeEpubTurnStop = null;
+  };
+  activeEpubTurnStop = cleanup;
+
+  return () => {
+    if (cleaned) return;
+    const vw = window.innerWidth || readerEl.clientWidth || pageEl.clientWidth || 360;
+    const ease = [0.22, 1, 0.36, 1];
+    try {
+      if (dir > 0) {
+        const a1 = animate(ghost, { x: [startX, -vw] }, { duration, ease });
+        const a2 = animate(pageEl, { scale: [0.97, 1] }, { duration, ease });
+        const a3 = animate(veil, { opacity: [0.38, 0] }, { duration, ease });
+        anims = [a1, a2, a3];
+      } else {
+        const fromX = startX > 0 ? startX - vw : -vw;
+        pageEl.classList.add('paper-turn-active', 'paper-shadow-right');
+        const a1 = animate(pageEl, { x: [fromX, 0] }, { duration, ease });
+        const a2 = animate(ghost, { scale: [1, 0.97] }, { duration, ease });
+        const a3 = animate(veil, { opacity: [0, 0.34] }, { duration, ease });
+        anims = [a1, a2, a3];
+      }
+      Promise.all(anims.map(a => a?.finished)).then(cleanup, cleanup);
+    } catch {
+      cleanup();
+    }
   };
 }
 

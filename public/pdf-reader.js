@@ -37,7 +37,15 @@ export function createPdfReader(container, doc, book, onPage, onError) {
   tools.append(button('Perkecil halaman', '−', () => zoomBy(1 / 1.25)), zoomLabel,
     button('Perbesar halaman', '+', () => zoomBy(1.25)), button('Pas ukuran layar', '↔', () => panzoom.reset({ animate: false })));
   toolbar.append(prev, tools, next); container.append(viewport, loading, toolbar);
-  const panzoom = Panzoom(canvas, { minScale: 1, maxScale: 4, canvas: true, panOnlyWhenZoomed: true, pinchAndPan: true, animate: false });
+  const panzoom = Panzoom(canvas, {
+    minScale: 1,
+    maxScale: 4,
+    canvas: true,
+    panOnlyWhenZoomed: true,
+    pinchAndPan: true,
+    animate: false,
+    handleStartEvent: e => { if (e.cancelable) e.preventDefault(); },
+  });
   canvas.addEventListener('panzoomchange', () => { zoomLabel.textContent = `${Math.round(panzoom.getScale() * 100)}%`; });
   const wheel = e => {
     e.preventDefault();
@@ -122,6 +130,8 @@ export function createPdfReader(container, doc, book, onPage, onError) {
       panzoom.reset({ animate: false }); canvas.style.visibility = 'visible';
       if (save) onPage(page, doc.numPages);
       if (ghostSrc && dir && !prefersReducedMotion()) {
+        await ghost.decode?.().catch(() => {});
+        if (disposed || token !== sequence) return;
         const vw = viewport.clientWidth || window.innerWidth || 360;
         const ease = [0.22, 1, 0.36, 1];
         if (dir > 0) {
@@ -159,6 +169,15 @@ export function createPdfReader(container, doc, book, onPage, onError) {
     getSheet: () => sheet,
     isDisabled: () => disposed || panzoom.getScale() > 1.02,
     canTurn: dir => (dir === 1 ? page < doc.numPages : page > 1),
+    onDrag: (offset, width) => {
+      veil.style.opacity = String(Math.min(0.32, (Math.abs(offset) / Math.max(1, width)) * 0.4));
+      sheet.classList.toggle('paper-shadow-right', offset < 0);
+      sheet.classList.toggle('paper-shadow-left', offset > 0);
+    },
+    onCancel: () => {
+      veil.style.opacity = '0';
+      sheet.classList.remove('paper-shadow-right', 'paper-shadow-left');
+    },
     onTurn: (dir, dragX) => { turn(page + dir, dir, dragX).catch(onError); },
   });
   const onKeyDown = e => {

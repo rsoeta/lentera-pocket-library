@@ -34,6 +34,8 @@ export function createPaperSwipe(
     getSheet?: () => HTMLElement | null;
     canTurn?: (dir: 1 | -1) => boolean;
     onTurn?: (dir: 1 | -1, dragX: number) => void;
+    onDrag?: (offset: number, width: number) => void;
+    onCancel?: () => void;
     isDisabled?: () => boolean;
     ignoreSelector?: string;
   },
@@ -43,3 +45,9 @@ export function animatePaperSlide(
   dir: 1 | -1 | 0,
   options?: { startX?: number; duration?: number; onDone?: () => void },
 ): void;
+export function startEpubPaperTurn(
+  readerEl: HTMLElement | null,
+  pageEl: HTMLElement | null,
+  dir: 1 | -1 | 0,
+  options?: { startX?: number; duration?: number },
+): () => void;
