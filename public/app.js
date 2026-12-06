@@ -56,6 +56,19 @@ import {
   savePdfFitMode,
   watchMobileLandscape,
 } from './landscape-reader.js';
+import {
+  applyTypographyToElements,
+  clampTypographyFontSize,
+  DEFAULT_TYPOGRAPHY_STATE,
+  ensureTypographyFontsLoaded,
+  normalizeTypographyState,
+  readTypographyFromLocalStorage,
+  resetTypographyState,
+  resolveBookTypography,
+  TYPOGRAPHY_STORAGE_KEY,
+  updateTypographyState,
+  writeTypographyToLocalStorage,
+} from './typography.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -80,8 +93,9 @@ const putBook = b => {
 const getFile = id => tx('files', 'readonly', s => s.get(id));
 const getCachedTranslation = key => tx('translations', 'readonly', s => s.get(key)).catch(() => undefined);
 const putCachedTranslation = (key, val) => tx('translations', 'readwrite', s => s.put(val, key)).catch(() => undefined);
+let typographyState = readTypographyFromLocalStorage() || normalizeTypographyState(DEFAULT_TYPOGRAPHY_STATE);
 const settings = {
-  font: 19,
+  font: typographyState.global.fontSize,
   translateTarget: 'id',
   autoTranslate: false,
   landscapeColumns: readSavedColumnMode(),
@@ -1040,8 +1054,108 @@ let detectedLang = { code: 'ID', sourceLang: 'id', isIndonesian: true };
 let translationActive = false, translateJobSeq = 0, translateObserver = null;
 let isLandscapeMode = isMobileLandscape();
 const R = $('#reader'), P = $('#page');
+function saveTypographyState() {
+  typographyState = writeTypographyToLocalStorage(typographyState);
+  settings.font = typographyState.global.fontSize;
+  if ($('#font-setting')) $('#font-setting').value = String(settings.font);
+  if ($('#font-value')) $('#font-value').textContent = `${settings.font} px`;
+  void saveSet();
+  return tx('settings', 'readwrite', s => s.put(typographyState, TYPOGRAPHY_STORAGE_KEY)).catch(() => {});
+}
+function getActiveTypography() {
+  return resolveBookTypography(typographyState, cur);
+}
 function getEffectiveFont() {
-  return computeEffectiveFontSize(settings.font, isLandscapeMode);
+  return computeEffectiveFontSize(getActiveTypography().fontSize, isLandscapeMode);
+}
+function syncTypographySheetUi() {
+  const sheet = $('#typo-sheet');
+  if (!sheet) return;
+  const resolved = getActiveTypography();
+  sheet.querySelectorAll('[data-typo-font]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.typoFont === resolved.fontFamily));
+  });
+  const sizeRange = $('#typo-size-range');
+  const sizeVal = $('#typo-size-value');
+  if (sizeRange) sizeRange.value = String(resolved.fontSize);
+  if (sizeVal) sizeVal.textContent = `${resolved.fontSize}px`;
+  sheet.querySelectorAll('[data-typo-lh]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.typoLh) === resolved.lineHeight));
+  });
+  const lsRange = $('#typo-ls-range');
+  const lsVal = $('#typo-ls-value');
+  if (lsRange) lsRange.value = String(resolved.letterSpacing);
+  if (lsVal) lsVal.textContent = `${resolved.letterSpacing}px`;
+  sheet.querySelectorAll('[data-typo-para]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.typoPara === resolved.paragraphSpacing));
+  });
+  sheet.querySelectorAll('[data-typo-align]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.typoAlign === resolved.effectiveTextAlign));
+  });
+  sheet.querySelectorAll('[data-typo-width]').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.typoWidth) === resolved.pageWidth));
+  });
+  const autoMatch = themeCtrl.getResolved() === 'light' ? 'sepia' : 'black';
+  sheet.querySelectorAll('[data-typo-theme]').forEach(btn => {
+    const id = btn.dataset.typoTheme;
+    const pressed = resolved.readerTheme !== 'auto' && id === resolved.readerTheme;
+    btn.setAttribute('aria-pressed', String(pressed));
+    btn.dataset.autoMatch = resolved.readerTheme === 'auto' && id === autoMatch ? 'true' : 'false';
+  });
+  const perBookBtn = $('#typo-per-book');
+  if (perBookBtn) {
+    perBookBtn.setAttribute('aria-pressed', String(Boolean(typographyState.rememberPerBook)));
+    perBookBtn.textContent = typographyState.rememberPerBook ? 'ON' : 'OFF';
+  }
+}
+function applyTypographyLive({ preservePosition = true } = {}) {
+  ensureTypographyFontsLoaded();
+  const resolved = getActiveTypography();
+  const effFont = getEffectiveFont();
+  const headerOffset = isLandscapeMode ? 52 : 64;
+  const shouldPreserve = Boolean(preservePosition && cur && cur.type !== 'pdf' && !R.hidden);
+  const anchor = shouldPreserve ? captureReadingAnchor(P, headerOffset) : null;
+  applyTypographyToElements({
+    readerEl: R,
+    pageEl: P,
+    translateSheetEl: $('#pdf-translate-sheet'),
+    resolved,
+    effectiveFontSize: effFont,
+  });
+  syncTypographySheetUi();
+  if (shouldPreserve && anchor) {
+    requestAnimationFrame(() => {
+      if (!cur || R.hidden || cur.type === 'pdf') return;
+      readerChrome.suppressScroll(400);
+      smoothScroll.resize();
+      restoreReadingAnchor(P, anchor, { scrollInstant: smoothScroll.scrollInstant, headerOffset });
+      cur.progress = progress() ?? cur.progress ?? 0;
+    });
+  }
+}
+function applyTypographyPatch(patch, { preservePosition = true } = {}) {
+  typographyState = updateTypographyState(typographyState, patch, cur);
+  void saveTypographyState();
+  applyTypographyLive({ preservePosition });
+}
+function openTypographySheet() {
+  const sheet = $('#typo-sheet');
+  const backdrop = $('#typo-backdrop');
+  if (!sheet || !backdrop) return;
+  ensureTypographyFontsLoaded();
+  syncTypographySheetUi();
+  backdrop.hidden = false;
+  sheet.hidden = false;
+  if ($('#typo-btn')) $('#typo-btn').setAttribute('aria-expanded', 'true');
+  readerChrome.hold();
+}
+function closeTypographySheet() {
+  const sheet = $('#typo-sheet');
+  const backdrop = $('#typo-backdrop');
+  if (backdrop) backdrop.hidden = true;
+  if (sheet) sheet.hidden = true;
+  if ($('#typo-btn')) $('#typo-btn').setAttribute('aria-expanded', 'false');
+  if (!R.hidden && cur?.type !== 'pdf') readerChrome.show(true);
 }
 function syncReaderModeControls() {
   document.documentElement.classList.toggle('is-landscape', isLandscapeMode);
@@ -1103,6 +1217,7 @@ function applyReaderLayout({ preservePosition = false, rebuildPdf = false } = {}
   if (R.hidden || !cur) return;
 
   if (cur.type === 'pdf') {
+    applyTypographyLive({ preservePosition: false });
     if (rebuildPdf && pdfReader) {
       const activeFit = isLandscapeMode ? settings.pdfFitLandscape : settings.pdfFitPortrait;
       void pdfReader.refreshLayout({ isLandscape: isLandscapeMode, fitMode: activeFit });
@@ -1112,12 +1227,12 @@ function applyReaderLayout({ preservePosition = false, rebuildPdf = false } = {}
 
   const headerOffset = isLandscapeMode ? 52 : 64;
   const anchor = preservePosition ? captureReadingAnchor(P, headerOffset) : null;
-  P.style.fontSize = `${getEffectiveFont()}px`;
   const isCover = P.classList.contains('cover-page');
   const useTwoCols = Boolean(isLandscapeMode && settings.landscapeColumns === '2' && !isCover);
   const useOneCol = Boolean(isLandscapeMode && settings.landscapeColumns === '1' && !isCover);
   P.classList.toggle('cols-2', useTwoCols);
   P.classList.toggle('cols-1', useOneCol);
+  applyTypographyLive({ preservePosition: false });
 
   if (preservePosition && anchor) {
     requestAnimationFrame(() => {
@@ -1159,6 +1274,53 @@ $('#reader-zone-next')?.addEventListener('click', () => {
   if (!cur || cur.type !== 'epub' || !epubBook || (cur.chapter || 0) >= epubBook.chapters.length - 1) return;
   showEpubChapter((cur.chapter || 0) + 1, false, '', 1);
 });
+$('#typo-btn')?.addEventListener('click', () => {
+  if ($('#typo-sheet')?.hidden) openTypographySheet();
+  else closeTypographySheet();
+});
+$('#typo-close')?.addEventListener('click', closeTypographySheet);
+$('#typo-backdrop')?.addEventListener('click', closeTypographySheet);
+$('#typo-reset')?.addEventListener('click', () => {
+  typographyState = resetTypographyState(typographyState, cur);
+  void saveTypographyState();
+  applyTypographyLive({ preservePosition: true });
+});
+document.querySelectorAll('#typo-sheet [data-typo-font]').forEach(btn => {
+  btn.addEventListener('click', () => applyTypographyPatch({ fontFamily: btn.dataset.typoFont }));
+});
+$('#typo-size-range')?.addEventListener('input', e => {
+  applyTypographyPatch({ fontSize: clampTypographyFontSize(e.target.value) });
+});
+$('#typo-size-minus')?.addEventListener('click', () => {
+  applyTypographyPatch({ fontSize: clampTypographyFontSize(getActiveTypography().fontSize - 1) });
+});
+$('#typo-size-plus')?.addEventListener('click', () => {
+  applyTypographyPatch({ fontSize: clampTypographyFontSize(getActiveTypography().fontSize + 1) });
+});
+document.querySelectorAll('#typo-sheet [data-typo-lh]').forEach(btn => {
+  btn.addEventListener('click', () => applyTypographyPatch({ lineHeight: Number(btn.dataset.typoLh) }));
+});
+$('#typo-ls-range')?.addEventListener('input', e => {
+  applyTypographyPatch({ letterSpacing: Number(e.target.value) });
+});
+document.querySelectorAll('#typo-sheet [data-typo-para]').forEach(btn => {
+  btn.addEventListener('click', () => applyTypographyPatch({ paragraphSpacing: btn.dataset.typoPara }));
+});
+document.querySelectorAll('#typo-sheet [data-typo-align]').forEach(btn => {
+  btn.addEventListener('click', () => applyTypographyPatch({ textAlign: btn.dataset.typoAlign }));
+});
+document.querySelectorAll('#typo-sheet [data-typo-width]').forEach(btn => {
+  btn.addEventListener('click', () => applyTypographyPatch({ pageWidth: Number(btn.dataset.typoWidth) }));
+});
+document.querySelectorAll('#typo-sheet [data-typo-theme]').forEach(btn => {
+  btn.addEventListener('click', () => applyTypographyPatch({ readerTheme: btn.dataset.typoTheme }, { preservePosition: false }));
+});
+$('#typo-per-book')?.addEventListener('click', () => {
+  applyTypographyPatch({ rememberPerBook: !typographyState.rememberPerBook }, { preservePosition: true });
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#typo-sheet')?.hidden) closeTypographySheet();
+});
 const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
 const MOON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
 const themeCtrl = createThemeController({ onChange: () => syncThemeUi() });
@@ -1183,6 +1345,11 @@ function syncThemeUi() {
 function handleThemeToggle() {
   const next = themeCtrl.toggle();
   syncThemeUi();
+  if (!R.hidden && getActiveTypography().readerTheme !== 'auto') {
+    applyTypographyPatch({ readerTheme: 'auto' }, { preservePosition: false });
+  } else {
+    syncTypographySheetUi();
+  }
   if (next === 'auto' && !$('#library').hidden) {
     showNotice('Tema otomatis aktif (siang terang, malam gelap).');
   }
@@ -1633,7 +1800,7 @@ P.addEventListener('keydown', e => {
 });
 createPaperSwipe(P, {
   getSheet: () => P,
-  isDisabled: () => R.hidden || cur?.type !== 'epub' || !epubBook || $('#toc-dialog').open,
+  isDisabled: () => R.hidden || cur?.type !== 'epub' || !epubBook || $('#toc-dialog').open || !$('#typo-sheet')?.hidden,
   canTurn: dir => Boolean(epubBook && cur && (dir === 1 ? (cur.chapter || 0) < epubBook.chapters.length - 1 : (cur.chapter || 0) > 0)),
   onDrag: offset => {
     P.classList.toggle('paper-shadow-right', offset < 0);
@@ -1681,23 +1848,11 @@ addEventListener('scroll', () => { if (!cur || cur.type === 'pdf') return; markR
   cur.progress = r; cur.lastRead = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => { if (cur) putBook({ ...cur }); }, 400); }, { passive: true });
 function setFont(d) {
   if (!cur || cur.type === 'pdf') return;
-  const maxBefore = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-  const ratio = maxBefore > 0
-    ? Math.min(1, Math.max(0, scrollY) / maxBefore)
-    : (cur.type === 'epub' ? (cur.chapterProgress || 0) : (cur.progress || 0));
-  settings.font = Math.max(12, Math.min(36, settings.font + d));
-  saveSet();
-  readerChrome.suppressScroll(350);
-  P.style.fontSize = getEffectiveFont() + 'px';
-  if ($('#pdf-translate-sheet')) $('#pdf-translate-sheet').style.fontSize = `${getEffectiveFont()}px`;
-  smoothScroll.resize();
-  const maxAfter = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-  smoothScroll.scrollInstant(ratio * maxAfter);
-  if (cur.type === 'epub') cur.chapterProgress = ratio;
-  cur.progress = progress() ?? cur.progress ?? 0;
+  const nextSize = clampTypographyFontSize(getActiveTypography().fontSize + d);
+  applyTypographyPatch({ fontSize: nextSize }, { preservePosition: true });
 }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
-function closeReader() { openSeq++; clock.pause(); readerReady = false; restoreOriginalText(); curPdfDoc = null; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+function closeReader() { openSeq++; clock.pause(); readerReady = false; closeTypographySheet(); restoreOriginalText(); curPdfDoc = null; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading'); delete R.dataset.readerTheme;
   if ($('#lang-badge')) $('#lang-badge').hidden = true;
   if ($('#translate-btn')) $('#translate-btn').hidden = true;
   readerChrome.show(false); P.classList.remove('cover-page', 'cols-1', 'cols-2');
@@ -1823,7 +1978,22 @@ async function migrateBookCategoriesInBackground() {
 async function initialize() {
   let saved = await tx('settings', 'readonly', s => s.get('reader'));
   if (!saved) { try { saved = JSON.parse(localStorage.getItem('lentera-set') || 'null'); } catch {} }
-  if (saved?.font) settings.font = saved.font;
+  const savedTypoDb = await tx('settings', 'readonly', s => s.get(TYPOGRAPHY_STORAGE_KEY)).catch(() => null);
+  const savedTypoLs = readTypographyFromLocalStorage();
+  if (savedTypoDb && savedTypoLs) {
+    typographyState = normalizeTypographyState(savedTypoDb);
+  } else if (savedTypoDb) {
+    typographyState = normalizeTypographyState(savedTypoDb);
+  } else if (savedTypoLs) {
+    typographyState = savedTypoLs;
+  } else if (saved?.font) {
+    typographyState = updateTypographyState(DEFAULT_TYPOGRAPHY_STATE, { fontSize: clampTypographyFontSize(saved.font) }, null);
+  } else {
+    typographyState = normalizeTypographyState(DEFAULT_TYPOGRAPHY_STATE);
+  }
+  settings.font = typographyState.global.fontSize;
+  await saveTypographyState();
+  ensureTypographyFontsLoaded();
   if (typeof saved?.autoTranslate === 'boolean') settings.autoTranslate = saved.autoTranslate;
   if (saved?.translateTarget) settings.translateTarget = saved.translateTarget;
   if (saved?.landscapeColumns) settings.landscapeColumns = saveColumnMode(normalizeColumnMode(saved.landscapeColumns));
@@ -1851,7 +2021,13 @@ async function initialize() {
   syncThemeUi();
   if (view === 'settings') themePill.update(true);
   navPill.update(true);
-  $('#font-setting').oninput = e => { settings.font = Number(e.target.value); $('#font-value').textContent = `${settings.font} px`; saveSet(); };
+  $('#font-setting').oninput = e => {
+    const nextSize = clampTypographyFontSize(e.target.value);
+    typographyState = updateTypographyState(typographyState, { fontSize: nextSize }, null);
+    settings.font = nextSize;
+    $('#font-value').textContent = `${settings.font} px`;
+    void saveTypographyState();
+  };
   $('#export-stats-btn')?.addEventListener('click', async () => {
     await activityQueue;
     const [state, statRecords] = await Promise.all([
