@@ -13,11 +13,12 @@ import {
   CATEGORY_SAMPLE_MAX_CHARS,
   classifyBookContent,
   countBooksByCategory,
-  detectBookCategory,
   FILTER_CATEGORIES,
-  getBookCategory,
+  getBookCategories,
   isValidCategory,
   matchesCategory,
+  MAX_BOOK_CATEGORIES,
+  normalizeCategories,
   readSavedCategory,
   saveSelectedCategory,
 } from './categories.js';
@@ -113,7 +114,7 @@ function cardSignature(b, isLastRead) {
     isLastRead ? 1 : 0,
     isFinished(b) ? 1 : 0,
     b.cover ? 1 : 0,
-    getBookCategory(b),
+    getBookCategories(b).join(','),
     b.pdfPage || 0,
     b.chapter || 0,
   ].join('|');
@@ -362,8 +363,8 @@ function openBookMenuDialog(book) {
     openRenameDialog(book);
     return;
   }
-  const cat = getBookCategory(book);
-  if ($('#book-menu-cat')) $('#book-menu-cat').textContent = `Kategori: ${cat}`;
+  const cats = getBookCategories(book);
+  if ($('#book-menu-cat')) $('#book-menu-cat').textContent = `Kategori: ${cats.join(' · ')}`;
   if ($('#book-menu-title')) $('#book-menu-title').textContent = getDisplayTitle(book);
   if ($('#book-menu-category')) {
     $('#book-menu-category').onclick = () => {
@@ -394,18 +395,44 @@ function openCategoryDialog(book) {
     const titleText = getDisplayTitle(book);
     $('#category-book-title').textContent = book.categoryReason ? `${titleText} · ${book.categoryReason}` : titleText;
   }
-  let chosen = getBookCategory(book);
+  let chosen = [...getBookCategories(book)];
 
   const renderOptions = () => {
     optionsEl.replaceChildren(...BOOK_CATEGORIES.map(cat => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      const active = cat === chosen;
-      btn.className = active ? 'category-option active' : 'category-option';
-      btn.setAttribute('aria-pressed', String(active));
-      btn.textContent = cat;
+      const idx = chosen.indexOf(cat);
+      const checked = idx !== -1;
+      btn.className = checked
+        ? (idx === 0 ? 'category-option active is-primary' : 'category-option active is-secondary')
+        : 'category-option';
+      btn.setAttribute('role', 'checkbox');
+      btn.setAttribute('aria-checked', String(checked));
+      if (checked) {
+        const rank = document.createElement('span');
+        rank.className = 'cat-rank';
+        rank.textContent = String(idx + 1);
+        btn.append(rank, document.createTextNode(cat));
+      } else {
+        btn.textContent = cat;
+      }
       btn.onclick = () => {
-        chosen = cat;
+        if (idx !== -1) {
+          chosen = chosen.filter(c => c !== cat);
+          renderOptions();
+          return;
+        }
+        if (cat === 'Lainnya') {
+          chosen = ['Lainnya'];
+          renderOptions();
+          return;
+        }
+        const nextList = chosen.filter(c => c !== 'Lainnya');
+        if (nextList.length >= MAX_BOOK_CATEGORIES) {
+          showNotice('Maksimal 2 kategori ya', true);
+          return;
+        }
+        chosen = [...nextList, cat];
         renderOptions();
       };
       return btn;
@@ -417,19 +444,24 @@ function openCategoryDialog(book) {
 
   form.onsubmit = async e => {
     e.preventDefault();
+    const finalCats = normalizeCategories(chosen);
     const updated = {
       ...book,
-      category: chosen,
+      categories: finalCats,
       categoryManual: true,
-      categoryReason: `Dipilih manual sebagai ${chosen}.`,
+      categoryReason: `Dipilih manual: ${finalCats.join(' + ')}.`,
     };
+    delete updated.category;
     await putBook(updated);
     books = books.map(item => (item.id === book.id ? updated : item));
-    if (cur?.id === book.id) cur.category = chosen;
+    if (cur?.id === book.id) {
+      cur.categories = finalCats;
+      delete cur.category;
+    }
     if (dlg.open) dlg.close();
     renderGridFromCache({ animateGrid: true });
     smoothScroll.resize();
-    showNotice(`Kategori diubah ke "${chosen}".`);
+    showNotice(`Kategori diubah ke "${finalCats.join(' + ')}".`);
   };
 
   if (typeof dlg.showModal === 'function') {
@@ -505,9 +537,7 @@ function card(b, isLastRead = false) {
     void upgradeLegacyPdfCover(b, cov);
   }
 
-  const bookCategory = getBookCategory(b);
-  const catBadge = document.createElement('span'); catBadge.className = 'category-badge'; catBadge.textContent = bookCategory; catBadge.title = `Kategori: ${bookCategory}`;
-  cov.append(catBadge);
+  const bookCategories = getBookCategories(b);
   const badge = document.createElement('span'); badge.className = `type-badge type-${b.type}`; badge.textContent = TYPE_ICONS[b.type] || '▥'; badge.title = TYPE_NAMES[b.type] || b.type; badge.setAttribute('aria-label', TYPE_NAMES[b.type] || b.type);
   cov.append(badge);
   if (isLastRead) {
@@ -518,6 +548,15 @@ function card(b, isLastRead = false) {
   } else if (isFinished(b)) {
     const complete = document.createElement('span'); complete.className = 'finished-badge'; complete.textContent = '✓ Selesai'; cov.append(complete);
   }
+  const catRow = document.createElement('div');
+  catRow.className = 'book-cat-row';
+  if (b.categoryReason) catRow.title = b.categoryReason;
+  bookCategories.slice(0, MAX_BOOK_CATEGORIES).forEach((cat, idx) => {
+    const pill = document.createElement('span');
+    pill.className = idx === 0 ? 'cat-pill primary' : 'cat-pill secondary';
+    pill.textContent = cat;
+    catRow.append(pill);
+  });
   const titleWrap = document.createElement('div'); titleWrap.className = 'book-title-wrap';
   const h = document.createElement('h3'); h.textContent = shownTitle; h.title = fullDisplayTitle;
   titleWrap.append(h);
@@ -567,7 +606,7 @@ function card(b, isLastRead = false) {
     clearPress();
     openBookMenuDialog(b);
   });
-  el.append(cov, titleWrap, m, bar, actions);
+  el.append(cov, catRow, titleWrap, m, bar, actions);
   el.onclick = () => {
     if (Date.now() < suppressClickUntil) return;
     openBook(b.id);
@@ -645,7 +684,7 @@ $('#file').onchange = async e => {
         progress: 0,
         coverVersion: COVER_VERSION,
         coverPalette: hashTitle(imported.title),
-        category: cls.category,
+        categories: cls.categories,
         categoryReason: cls.reason,
         categoryManual: false,
       };
@@ -1247,17 +1286,20 @@ async function seed() {
   for (const [i, b] of list.entries()) { const id = 'contoh-' + i;
     await tx('files', 'readwrite', s => s.put(b.text, id));
     const cls = classifyBookContent({ title: b.title, content: b.text });
-    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title), category: cls.category, categoryReason: cls.reason, categoryManual: false }); }
+    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title), categories: cls.categories, categoryReason: cls.reason, categoryManual: false }); }
   localStorage.setItem('lentera-seeded', '1');
 }
 async function migrateBookCategoriesInBackground() {
   let alreadyMigrated = false;
   try { alreadyMigrated = localStorage.getItem(CATEGORY_MIGRATION_KEY) === '1'; } catch {}
   const list = await allBooks();
-  const candidates = list.filter(b => (
-    b?.categoryManual !== true
-    && (!alreadyMigrated || !isValidCategory(b?.category) || b?.category === 'Lainnya' || !b?.categoryReason)
-  ));
+  const candidates = list.filter(b => {
+    if (b?.categoryManual === true) {
+      return !Array.isArray(b.categories) || typeof b.category === 'string';
+    }
+    const cats = getBookCategories(b);
+    return !alreadyMigrated || !Array.isArray(b?.categories) || cats.includes('Lainnya') || !b?.categoryReason;
+  });
   if (!candidates.length) {
     try { localStorage.setItem(CATEGORY_MIGRATION_KEY, '1'); } catch {}
     return;
@@ -1267,6 +1309,18 @@ async function migrateBookCategoriesInBackground() {
   let changedAny = false;
   for (const book of candidates) {
     try {
+      if (book.categoryManual === true) {
+        const updated = {
+          ...book,
+          categories: normalizeCategories(book.categories || book.category),
+        };
+        delete updated.category;
+        await putBook(updated);
+        books = books.map(item => (item.id === book.id ? updated : item));
+        changedAny = true;
+        continue;
+      }
+
       const fileData = await getFile(book.id);
       const sampleText = await extractBookSampleText(book, fileData);
       const cls = classifyBookContent({
@@ -1275,13 +1329,27 @@ async function migrateBookCategoriesInBackground() {
         author: book.author,
         content: sampleText,
       });
-      if (book.category !== cls.category || book.categoryReason !== cls.reason) {
-        const updated = {
-          ...book,
-          category: cls.category,
-          categoryReason: cls.reason,
-          categoryManual: false,
-        };
+      let nextCats = cls.categories;
+      let nextReason = cls.reason;
+      if (
+        nextCats.length === 1
+        && nextCats[0] === 'Lainnya'
+        && typeof book.category === 'string'
+        && isValidCategory(book.category)
+        && book.category !== 'Lainnya'
+      ) {
+        nextCats = [book.category];
+        nextReason = book.categoryReason || `Dimigrasi dari kategori ${book.category}.`;
+      }
+      const updated = {
+        ...book,
+        categories: nextCats,
+        categoryReason: nextReason,
+        categoryManual: false,
+      };
+      delete updated.category;
+      const prevStr = Array.isArray(book.categories) ? book.categories.join(',') : '';
+      if (prevStr !== nextCats.join(',') || typeof book.category === 'string' || book.categoryReason !== nextReason) {
         await putBook(updated);
         books = books.map(item => (item.id === book.id ? updated : item));
         changedAny = true;
@@ -1336,12 +1404,17 @@ async function initialize() {
         changed = true;
       }
     }
-    if (!updated.categoryManual && !isValidCategory(updated.category)) {
-      updated.category = detectBookCategory({
-        title: updated.title,
-        displayTitle: updated.displayTitle,
-        author: updated.author,
-      });
+    if (!Array.isArray(updated.categories)) {
+      if (typeof updated.category === 'string' && isValidCategory(updated.category)) {
+        updated.categories = [updated.category];
+      } else {
+        updated.categories = classifyBookContent({
+          title: updated.title,
+          displayTitle: updated.displayTitle,
+          author: updated.author,
+        }).categories;
+      }
+      delete updated.category;
       changed = true;
     }
     if (changed || isFinished(updated)) await putBook(updated);
