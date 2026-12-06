@@ -198,4 +198,71 @@ describe('Posisi halaman PDF', () => {
       fx.cleanup();
     }
   });
+
+  it('menampilkan animasi Page Curl 3D interaktif (hanya 1 canvas), ambang 30% saat geser lambat, serta curl di tombol Prev/Next', async () => {
+    const fx = setupPdfFixture();
+    let nowMs = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    try {
+      await fx.pdf.show(1);
+      expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
+
+      const sheet = fx.pageEl.querySelector('.pdf-sheet') as HTMLElement;
+      const peel = fx.pageEl.querySelector('.curl-peel') as HTMLElement;
+      const curlLeaf = fx.pageEl.querySelector('.curl-leaf') as HTMLElement;
+      const curlBack = fx.pageEl.querySelector('.curl-back') as HTMLElement;
+      expect(curlLeaf).not.toBeNull();
+      expect(curlBack).not.toBeNull();
+
+      const tEvt = (type: string, touches: Array<{ clientX: number; clientY: number }>, changed?: Array<{ clientX: number; clientY: number }>) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        const list = touches.map(t => ({ identifier: 1, clientX: t.clientX, clientY: t.clientY }));
+        const changedList = (changed ?? touches).map(t => ({ identifier: 1, clientX: t.clientX, clientY: t.clientY }));
+        Object.defineProperty(e, 'touches', { value: list });
+        Object.defineProperty(e, 'changedTouches', { value: changedList });
+        return e;
+      };
+
+      // Geser lambat < 30% lebar layar (80px dari 400px selama 600ms): visual curl aktif real-time, saat dilepas kembali ke halaman 1
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 300, clientY: 400 }]));
+      nowMs += 300;
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 220, clientY: 400 }]));
+      expect(sheet.style.transform).toContain('perspective(1200px) rotateY(');
+      expect(Number(peel.style.opacity)).toBeGreaterThan(0);
+
+      nowMs += 300;
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 220, clientY: 400 }]));
+      expect(fx.pdf.page).toBe(1);
+      expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
+
+      // Geser lambat > 30% lebar layar (140px dari 400px selama 600ms): menyelesaikan lipatan ke halaman 2
+      nowMs += 500;
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 320, clientY: 400 }]));
+      nowMs += 300;
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 180, clientY: 400 }]));
+      nowMs += 300;
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 180, clientY: 400 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2));
+      expect(curlLeaf.hidden).toBe(false);
+      expect(curlLeaf.style.transform).toContain('perspective(1200px) rotateY(');
+      expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
+
+      // Tombol Next dan Prev juga menjalankan animasi Page Curl 3D
+      const nextBtn = fx.pageEl.querySelector('button[aria-label="Halaman berikutnya"]') as HTMLButtonElement;
+      const prevBtn = fx.pageEl.querySelector('button[aria-label="Halaman sebelumnya"]') as HTMLButtonElement;
+      nextBtn.click();
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(3));
+      expect(curlLeaf.hidden).toBe(false);
+      expect(curlLeaf.style.transform).toContain('perspective(1200px) rotateY(');
+
+      prevBtn.click();
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2));
+      expect(curlLeaf.hidden).toBe(false);
+      expect(curlLeaf.style.transform).toContain('perspective(1200px) rotateY(');
+      expect(fx.pageEl.querySelectorAll('canvas')).toHaveLength(1);
+    } finally {
+      nowSpy.mockRestore();
+      fx.cleanup();
+    }
+  });
 });
