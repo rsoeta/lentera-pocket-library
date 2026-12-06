@@ -19,12 +19,13 @@ import {
   saveSelectedCategory,
 } from './categories.js';
 import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
+import { detectLanguage, TRANSLATE_CONFIRMED_KEY, translateParagraph } from './translate.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
 const DB = new Promise((res, rej) => {
-  const r = indexedDB.open('lentera', 2);
-  r.onupgradeneeded = () => { for (const name of ['books', 'files', 'activity', 'settings']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, name === 'books' ? { keyPath: 'id' } : undefined); };
+  const r = indexedDB.open('lentera', 3);
+  r.onupgradeneeded = () => { for (const name of ['books', 'files', 'activity', 'settings', 'translations']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, name === 'books' ? { keyPath: 'id' } : undefined); };
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 async function tx(store, mode, fn) {
@@ -40,7 +41,9 @@ const putBook = b => {
   return tx('books', 'readwrite', s => s.put(b));
 };
 const getFile = id => tx('files', 'readonly', s => s.get(id));
-const settings = { font: 19 };
+const getCachedTranslation = key => tx('translations', 'readonly', s => s.get(key)).catch(() => undefined);
+const putCachedTranslation = (key, val) => tx('translations', 'readwrite', s => s.put(val, key)).catch(() => undefined);
+const settings = { font: 19, translateTarget: 'id', autoTranslate: false };
 const saveSet = () => tx('settings', 'readwrite', s => s.put({ ...settings }, 'reader'));
 let activityQueue = Promise.resolve();
 function recordActivity(event) {
@@ -606,7 +609,9 @@ async function pdfCover(blob) {
 }
 
 // ---------- Reader ----------
-let cur = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
+let cur = null, curPdfDoc = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
+let detectedLang = { code: 'ID', sourceLang: 'id', isIndonesian: true };
+let translationActive = false, translateJobSeq = 0, translateObserver = null;
 const R = $('#reader'), P = $('#page');
 const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
 const MOON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
@@ -657,10 +662,225 @@ if ($('#wakelock')) {
   syncWakeButton();
 }
 function applyTheme() { themeCtrl.sync(); syncThemeUi(); }
+function renderTxtParagraphs(text) {
+  const parts = String(text || '').split(/\r?\n\s*\r?\n/);
+  const frag = document.createDocumentFragment();
+  for (const part of parts) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const p = document.createElement('p');
+    p.className = 'txt-para';
+    p.textContent = cleaned;
+    frag.append(p);
+  }
+  P.replaceChildren(frag);
+}
+function syncTranslateControls() {
+  const badge = $('#lang-badge');
+  const btn = $('#translate-btn');
+  const statusBar = $('#translate-status-bar');
+  if (badge) {
+    badge.textContent = detectedLang.code;
+    badge.hidden = !cur || R.hidden;
+  }
+  if (btn) {
+    const canShow = Boolean(cur && !R.hidden && !detectedLang.isIndonesian);
+    btn.hidden = !canShow;
+    btn.setAttribute('aria-pressed', String(translationActive));
+    btn.textContent = translationActive ? `🌐 ${detectedLang.code}` : '🌐 ID';
+    btn.title = translationActive ? 'Lihat teks asli' : 'Terjemahkan ke Bahasa Indonesia';
+  }
+  if (statusBar) statusBar.hidden = !translationActive || R.hidden;
+}
+function restoreOriginalText() {
+  translateJobSeq++;
+  translateObserver?.disconnect?.();
+  translateObserver = null;
+  translationActive = false;
+  P.querySelectorAll('.translating-skeleton').forEach(el => {
+    el.classList.remove('translating-skeleton');
+    el.style.minHeight = '';
+  });
+  P.querySelectorAll('[data-orig-text]').forEach(el => {
+    el.textContent = el.dataset.origText;
+    delete el.dataset.origText;
+    delete el.dataset.translated;
+    el.style.minHeight = '';
+  });
+  const pdfSheet = $('#pdf-translate-sheet');
+  if (pdfSheet) {
+    pdfSheet.hidden = true;
+    pdfSheet.replaceChildren();
+  }
+  syncTranslateControls();
+}
+function updateDetectedLanguage(sampleText) {
+  detectedLang = detectLanguage(sampleText || '');
+  syncTranslateControls();
+  return detectedLang;
+}
+function collectTranslatableBlocks(root = P) {
+  const blocks = [];
+  for (const el of root.querySelectorAll('p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th')) {
+    if (el.closest('.chapter-kicker, .chapter-nav, .reader-error')) continue;
+    if (el.querySelector('p, li, blockquote, h1, h2, h3, h4, h5, h6, table')) continue;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text.length >= 2) blocks.push(el);
+  }
+  return blocks;
+}
+async function translateBlock(el, jobSeq) {
+  if (!cur || jobSeq !== translateJobSeq || el.dataset.translated === '1' || el.dataset.translating === '1') return;
+  const orig = el.dataset.origText ?? el.textContent ?? '';
+  if (!orig.trim()) return;
+  el.dataset.origText = orig;
+  el.dataset.translating = '1';
+  if (el.offsetHeight > 0) el.style.minHeight = `${el.offsetHeight}px`;
+  el.classList.add('translating-skeleton');
+
+  try {
+    const { translated } = await translateParagraph(orig, {
+      bookId: cur.id,
+      sourceLang: detectedLang.sourceLang,
+      targetLang: settings.translateTarget || 'id',
+      cacheGet: getCachedTranslation,
+      cachePut: putCachedTranslation,
+    });
+    if (jobSeq !== translateJobSeq || !el.isConnected) return;
+    el.textContent = translated;
+    el.dataset.translated = '1';
+    el.classList.remove('translating-skeleton');
+    el.style.minHeight = '';
+  } catch (err) {
+    if (jobSeq !== translateJobSeq || !el.isConnected) return;
+    el.textContent = orig;
+    el.classList.remove('translating-skeleton');
+    el.style.minHeight = '';
+    showNotice(err?.message || 'Gagal terjemahkan, coba lagi', true);
+  } finally {
+    delete el.dataset.translating;
+  }
+}
+async function startPdfPageTranslation(jobSeq) {
+  const sheet = $('#pdf-translate-sheet');
+  if (!sheet || !curPdfDoc || !pdfReader) return;
+  const pdfPage = await curPdfDoc.getPage(pdfReader.page);
+  if (jobSeq !== translateJobSeq || !cur || R.hidden) return;
+  const textContent = await pdfPage.getTextContent();
+  if (jobSeq !== translateJobSeq || !cur || R.hidden) return;
+
+  const paras = [];
+  let line = '';
+  let prevY = null;
+  for (const item of textContent.items || []) {
+    const str = String(item.str || '');
+    const y = Array.isArray(item.transform) ? item.transform[5] : null;
+    if (prevY !== null && y !== null && Math.abs(y - prevY) > 18 && line.trim()) {
+      paras.push(line.trim());
+      line = '';
+    }
+    line += str + (item.hasEOL ? ' ' : ' ');
+    if (y !== null) prevY = y;
+  }
+  if (line.trim()) paras.push(line.trim());
+
+  const merged = [];
+  for (const seg of paras) {
+    if (merged.length && merged[merged.length - 1].length < 220) merged[merged.length - 1] += ' ' + seg;
+    else merged.push(seg);
+  }
+  const finalParas = merged.length ? merged : ['Halaman ini tidak memiliki teks yang dapat diterjemahkan (kemungkinan berupa gambar/scan).'];
+  sheet.style.fontSize = `${settings.font}px`;
+  sheet.replaceChildren(...finalParas.map(txt => {
+    const p = document.createElement('p');
+    p.textContent = txt;
+    return p;
+  }));
+  sheet.hidden = false;
+
+  for (const p of sheet.querySelectorAll('p')) {
+    if (jobSeq !== translateJobSeq) return;
+    await translateBlock(p, jobSeq);
+  }
+}
+async function startPageTranslation() {
+  if (!cur || R.hidden || detectedLang.isIndonesian) return;
+  const jobSeq = ++translateJobSeq;
+  translateObserver?.disconnect?.();
+  translateObserver = null;
+  translationActive = true;
+  syncTranslateControls();
+
+  if (cur.type === 'pdf') {
+    await startPdfPageTranslation(jobSeq).catch(err => {
+      if (jobSeq === translateJobSeq) showNotice(err?.message || 'Gagal terjemahkan, coba lagi', true);
+    });
+    return;
+  }
+
+  const blocks = collectTranslatableBlocks(P);
+  if (!blocks.length) return;
+  const vh = window.innerHeight || 800;
+  const immediate = [];
+  const deferred = [];
+  for (const el of blocks) {
+    const rect = el.getBoundingClientRect?.();
+    if (!rect || (rect.bottom >= -120 && rect.top <= vh + 240)) immediate.push(el);
+    else deferred.push(el);
+  }
+
+  if (deferred.length && typeof IntersectionObserver !== 'undefined') {
+    translateObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        translateObserver?.unobserve(entry.target);
+        void translateBlock(entry.target, jobSeq);
+      }
+    }, { rootMargin: '240px 0px' });
+    for (const el of deferred) translateObserver.observe(el);
+  }
+
+  for (const el of immediate) {
+    if (jobSeq !== translateJobSeq) return;
+    await translateBlock(el, jobSeq);
+  }
+}
+function handleTranslateButtonClick() {
+  if (!cur || detectedLang.isIndonesian) return;
+  if (translationActive) {
+    restoreOriginalText();
+    return;
+  }
+  let confirmed = false;
+  try { confirmed = localStorage.getItem(TRANSLATE_CONFIRMED_KEY) === '1'; } catch {}
+  const dlg = $('#translate-confirm-dialog');
+  if (!confirmed && dlg) {
+    if ($('#translate-confirm-cancel')) {
+      $('#translate-confirm-cancel').onclick = () => { if (dlg.open) dlg.close(); };
+    }
+    if ($('#translate-confirm-ok')) {
+      $('#translate-confirm-ok').onclick = () => {
+        try { localStorage.setItem(TRANSLATE_CONFIRMED_KEY, '1'); } catch {}
+        if (dlg.open) dlg.close();
+        void startPageTranslation();
+      };
+    }
+    if (typeof dlg.showModal === 'function') {
+      if (!dlg.open) dlg.showModal();
+    } else {
+      dlg.setAttribute('open', '');
+    }
+    return;
+  }
+  void startPageTranslation();
+}
+if ($('#translate-btn')) $('#translate-btn').onclick = handleTranslateButtonClick;
+if ($('#translate-show-original')) $('#translate-show-original').onclick = restoreOriginalText;
 async function openBook(id, push = true) {
   const seq = ++openSeq;
   try {
     clock.pause(); readerReady = false;
+    restoreOriginalText(); curPdfDoc = null;
     clearTimeout(saveT); pdfReader?.destroy(); pdfReader = null; epubBook = null;
     cur = books.find(b => b.id === id) || (await allBooks()).find(b => b.id === id);
     if (seq !== openSeq) return;
@@ -669,6 +889,8 @@ async function openBook(id, push = true) {
     if (R.hidden) viewScroll[view] = window.scrollY || 0;
     if (push) history.pushState({ book: id, view }, '', '#baca');
     $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = getDisplayTitle(cur);
+    if ($('#lang-badge')) $('#lang-badge').hidden = true;
+    if ($('#translate-btn')) $('#translate-btn').hidden = true;
     void wakeLockCtrl.acquire();
     readerChrome.suppressScroll(); readerChrome.hold();
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
@@ -680,7 +902,13 @@ async function openBook(id, push = true) {
     const data = await getFile(id);
     if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
     if (data == null) throw new BookFormatError('Isi buku tidak ditemukan di penyimpanan perangkat. Tambahkan ulang berkasnya.');
-    if (cur.type === 'txt') { smoothScroll.resume(); P.textContent = data; restore(); }
+    if (cur.type === 'txt') {
+      smoothScroll.resume();
+      renderTxtParagraphs(data);
+      updateDetectedLanguage(data);
+      restore();
+      if (settings.autoTranslate && !detectedLang.isIndonesian) void startPageTranslation();
+    }
     else if (cur.type === 'pdf') { smoothScroll.pause(); await renderPdf(data); if (seq !== openSeq || cur?.id !== book.id || R.hidden) return; }
     else if (cur.type === 'epub') {
       smoothScroll.resume();
@@ -693,7 +921,10 @@ async function openBook(id, push = true) {
       smoothScroll.resume();
       const content = await readableContent(cur, data);
       if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
-      P.innerHTML = content.html; restore();
+      P.innerHTML = content.html;
+      updateDetectedLanguage(P.textContent || '');
+      restore();
+      if (settings.autoTranslate && !detectedLang.isIndonesian) void startPageTranslation();
     }
     readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock(); void wakeLockCtrl.acquire();
     if (cur.type === 'pdf') readerChrome.hold();
@@ -716,17 +947,32 @@ function showReaderError(error) {
   box.append(h, p, retry, back); P.append(box);
 }
 function restore() { requestAnimationFrame(() => { if (!cur || R.hidden) return; smoothScroll.resize(); const h = document.documentElement.scrollHeight - innerHeight; readerChrome.suppressScroll(); smoothScroll.scrollInstant((cur.progress || 0) * h); cur.progress = progress() || 0; putBook({ ...cur }); }); }
+async function detectPdfPageLanguage(doc, pageNum) {
+  try {
+    const p = await doc.getPage(pageNum);
+    const tc = await p.getTextContent();
+    const txt = (tc.items || []).map(i => i.str || '').join(' ');
+    updateDetectedLanguage(txt);
+    if (settings.autoTranslate && !detectedLang.isIndonesian && cur?.type === 'pdf' && !R.hidden) {
+      void startPageTranslation();
+    }
+  } catch {}
+}
 async function renderPdf(blob) {
   const book = cur; const lib = await loadPdf();
   const doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
   if (cur !== book || R.hidden) { doc.destroy(); return; }
+  curPdfDoc = doc;
   readerChrome.suppressScroll();
   smoothScroll.scrollInstant(0);
   pdfReader = createPdfReader(P, doc, book, (page, total) => {
     if (cur?.id !== book.id) return;
+    restoreOriginalText();
     cur = rememberPdfPage(cur, page, total); openedUnit(page); putBook({ ...cur }); progress();
+    void detectPdfPageLanguage(doc, page);
   }, showReaderError, () => readerChrome.toggle());
   await pdfReader.show(pdfReader.page);
+  void detectPdfPageLanguage(doc, pdfReader.page);
 }
 function findHashTarget(hash) {
   if (!hash) return null;
@@ -750,6 +996,7 @@ function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dr
   if (!epubBook || !cur) return;
   const chapter = epubBook.chapters[index]; if (!chapter) return;
   const seq = openSeq;
+  restoreOriginalText();
   const playPaperTurn = turnDir ? startEpubPaperTurn(R, P, turnDir, { startX: dragX }) : null;
   if (!keepPosition && !hash) { cur.chapterProgress = 0; readerChrome.suppressScroll(); smoothScroll.scrollInstant(0); }
   cur.chapter = index; P.className = 'page rich'; P.style.fontSize = settings.font + 'px';
@@ -765,6 +1012,8 @@ function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dr
     .map(n => n.textContent || '').join('').trim();
   P.classList.toggle('cover-page', hasImg && bodyText.length <= 20);
   renderToc(); smoothScroll.resize();
+  updateDetectedLanguage(bodyText);
+  if (settings.autoTranslate && !detectedLang.isIndonesian) void startPageTranslation();
   playPaperTurn?.();
   if (hash) {
     requestAnimationFrame(() => {
@@ -874,6 +1123,7 @@ function setFont(d) {
   saveSet();
   readerChrome.suppressScroll(350);
   P.style.fontSize = settings.font + 'px';
+  if ($('#pdf-translate-sheet')) $('#pdf-translate-sheet').style.fontSize = `${settings.font}px`;
   smoothScroll.resize();
   const maxAfter = Math.max(0, document.documentElement.scrollHeight - innerHeight);
   smoothScroll.scrollInstant(ratio * maxAfter);
@@ -881,7 +1131,9 @@ function setFont(d) {
   cur.progress = progress() ?? cur.progress ?? 0;
 }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
-function closeReader() { openSeq++; clock.pause(); readerReady = false; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+function closeReader() { openSeq++; clock.pause(); readerReady = false; restoreOriginalText(); curPdfDoc = null; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+  if ($('#lang-badge')) $('#lang-badge').hidden = true;
+  if ($('#translate-btn')) $('#translate-btn').hidden = true;
   readerChrome.show(false); P.classList.remove('cover-page');
   R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
   if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); applyTheme(); smoothScroll.resume(); smoothScroll.scrollInstant(viewScroll[view] || 0); navPill.update(true); render(); }
@@ -930,8 +1182,24 @@ async function initialize() {
   let saved = await tx('settings', 'readonly', s => s.get('reader'));
   if (!saved) { try { saved = JSON.parse(localStorage.getItem('lentera-set') || 'null'); } catch {} }
   if (saved?.font) settings.font = saved.font;
+  if (typeof saved?.autoTranslate === 'boolean') settings.autoTranslate = saved.autoTranslate;
+  if (saved?.translateTarget) settings.translateTarget = saved.translateTarget;
   await saveSet();
   $('#font-setting').value = settings.font; $('#font-value').textContent = `${settings.font} px`;
+  const autoToggle = $('#auto-translate-toggle');
+  const syncAutoTranslateUi = () => {
+    if (!autoToggle) return;
+    autoToggle.setAttribute('aria-pressed', String(Boolean(settings.autoTranslate)));
+    autoToggle.textContent = settings.autoTranslate ? 'ON' : 'OFF';
+  };
+  syncAutoTranslateUi();
+  if (autoToggle) {
+    autoToggle.onclick = () => {
+      settings.autoTranslate = !settings.autoTranslate;
+      syncAutoTranslateUi();
+      saveSet();
+    };
+  }
   document.querySelectorAll('[data-theme]').forEach(button => {
     button.onclick = () => { themeCtrl.setMode(button.dataset.theme); syncThemeUi(); themePill.update(); };
   });
