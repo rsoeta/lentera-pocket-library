@@ -171,7 +171,7 @@ export function initSmoothScroll() {
         easing: t => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
         smoothWheel: true,
         touchMultiplier: 1.5,
-        prevent: node => Boolean(node?.closest?.('.pdf-viewport, #toc-dialog, #rename-dialog, #install-ios-dialog, .segments')),
+        prevent: node => Boolean(node?.closest?.('.pdf-viewport, .pdf-scroll-view, #reader.pdf-fit-width-mode, #pdf-translate-sheet, #toc-dialog, #rename-dialog, #install-ios-dialog, .segments')),
       });
     } catch {
       lenis = null;

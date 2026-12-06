@@ -296,18 +296,20 @@ html[data-theme="light"] .translating-skeleton,#reader.light .translating-skelet
 .page.cover-page img{width:100%;max-width:100%;height:auto;max-height:100dvh;margin:0;object-fit:contain;object-position:center;image-rendering:auto;border:0;border-radius:0;box-shadow:none}
 #reader.pdf-reading{height:100dvh;min-height:0;overflow:hidden}
 #reader.pdf-reading[hidden]{display:none}
-#reader.pdf-reading.pdf-fit-width-mode{display:flex;flex-direction:column;height:100dvh;max-height:100dvh;min-height:0;overflow:hidden}
+#reader.pdf-reading.pdf-fit-width-mode{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;width:100%;height:100dvh;max-height:100dvh;min-height:0;overflow:hidden}
 #reader.pdf-fit-width-mode>.rbar{position:static;flex:0 0 auto;background:var(--rbg);border-bottom:1px solid var(--rline);padding:calc(6px + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 6px max(12px,env(safe-area-inset-left));height:auto;min-height:48px}
 .page.pdf{position:relative;white-space:normal;padding:0;width:100%;height:100dvh;max-width:none;margin:0;display:block}
-#reader.pdf-fit-width-mode>.page.pdf{flex:1 1 auto;min-height:0;height:auto;display:flex;flex-direction:column;overflow:hidden}
+#reader.pdf-fit-width-mode>.page.pdf{flex:1 1 0%;min-height:0;height:auto;display:flex;flex-direction:column;overflow:hidden}
 .pdf-viewport{position:fixed;inset:0;z-index:1;width:100%;height:100dvh;overflow:hidden;touch-action:none;overscroll-behavior:contain;background:var(--rbg)}
 .pdf-viewport[hidden]{display:none}
 .pdf-stage{position:relative;width:100%;height:100%;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--rbg)}
-.pdf-scroll-view{flex:1 1 auto;min-height:0;width:100%;overflow-y:auto;overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;background:var(--rbg)}
+.pdf-scroll-view{flex:1 1 0%;min-height:0;height:100%;width:100%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;background:var(--rbg)}
 .pdf-scroll-view[hidden]{display:none}
-.pdf-scroll-view.pdf-zoomed{touch-action:pan-x pan-y}
-.pdf-scroll-inner{display:flex;justify-content:center;align-items:flex-start;width:max-content;min-width:100%;padding:6px 0 calc(24px + env(safe-area-inset-bottom))}
-.pdf-scroll-canvas{display:block;max-width:none;border:0;border-radius:0;box-shadow:none;background:transparent;image-rendering:auto}
+.pdf-scroll-view.pdf-zoomed{overflow-x:auto;touch-action:pan-x pan-y}
+.pdf-scroll-inner{position:relative;display:flex;justify-content:center;align-items:flex-start;width:100%;min-width:100%;padding:6px 0 calc(56px + env(safe-area-inset-bottom))}
+.pdf-scroll-view.pdf-zoomed .pdf-scroll-inner{width:max-content;min-width:100%}
+.pdf-scroll-canvas{position:static;display:block;max-width:100%;height:auto;border:0;border-radius:0;box-shadow:none;background:transparent;transform:none;image-rendering:auto}
+.pdf-scroll-view.pdf-zoomed .pdf-scroll-canvas{max-width:none}
 #reader.night .pdf-scroll-canvas{filter:invert(1)}
 #reader.pdf-fit-width-mode .pdf-toolbar{position:static;flex:0 0 auto;width:100%;max-width:none;margin:0;bottom:auto;background:var(--rbg);border-top:1px solid var(--rline);height:auto;padding:4px max(24px,env(safe-area-inset-right)) 4px max(24px,env(safe-area-inset-left))}
 #reader.pdf-fit-width-mode .pdf-turn{min-width:56px;min-height:40px}

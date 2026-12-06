@@ -28,6 +28,9 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
 
   const scrollView = document.createElement('div'); scrollView.className = 'pdf-scroll-view';
   scrollView.setAttribute('aria-label', 'Halaman PDF (Lebar)');
+  scrollView.setAttribute('data-lenis-prevent', '');
+  scrollView.setAttribute('data-lenis-prevent-touch', '');
+  scrollView.setAttribute('data-lenis-prevent-wheel', '');
   scrollView.hidden = true;
   const scrollInner = document.createElement('div'); scrollInner.className = 'pdf-scroll-inner';
   const scrollCanvas = document.createElement('canvas'); scrollCanvas.className = 'pdf-scroll-canvas';
@@ -852,6 +855,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   }
 
   const onTouchStart = e => {
+    if (layout?.fitMode === 'width') return;
     lastTouchAt = Date.now();
     const touches = e.touches || [];
     if (disposed || touches.length > 1 || getActiveZoom() > 1.02 || e.target?.closest?.(IGNORE_SELECTOR)) {
@@ -864,6 +868,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   };
 
   const onTouchMove = e => {
+    if (layout?.fitMode === 'width') return;
     lastTouchAt = Date.now();
     const touches = e.touches || [];
     if (touches.length > 1) {
@@ -878,6 +883,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   };
 
   const onTouchEnd = e => {
+    if (layout?.fitMode === 'width') return;
     lastTouchAt = Date.now();
     if (!gesture || gesture.kind !== 'touch') return;
     const g = gesture;
@@ -894,6 +900,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   };
 
   const onTouchCancel = () => {
+    if (layout?.fitMode === 'width') return;
     lastTouchAt = Date.now();
     if (!gesture || gesture.kind !== 'touch') return;
     const g = gesture;
@@ -902,6 +909,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   };
 
   const onPointerDown = e => {
+    if (layout?.fitMode === 'width') return;
     if (e.pointerType === 'touch' || Date.now() - lastTouchAt < 450) return;
     if (disposed || e.isPrimary === false || (e.button ?? 0) > 0 || getActiveZoom() > 1.02 || e.target?.closest?.(IGNORE_SELECTOR)) {
       gesture = null;
@@ -911,12 +919,12 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   };
 
   const onPointerMove = e => {
-    if (!gesture || gesture.kind !== 'pointer') return;
+    if (layout?.fitMode === 'width' || !gesture || gesture.kind !== 'pointer') return;
     moveGesture(e.clientX ?? 0, e.clientY ?? 0);
   };
 
   const onPointerUp = e => {
-    if (!gesture || gesture.kind !== 'pointer') return;
+    if (layout?.fitMode === 'width' || !gesture || gesture.kind !== 'pointer') return;
     const g = gesture;
     gesture = null;
     const x = e.clientX ?? g.lastX;
@@ -929,7 +937,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   };
 
   const onPointerCancel = () => {
-    if (!gesture || gesture.kind !== 'pointer') return;
+    if (layout?.fitMode === 'width' || !gesture || gesture.kind !== 'pointer') return;
     const g = gesture;
     gesture = null;
     if (g.dragging) finishDrag(g, g.startX);
