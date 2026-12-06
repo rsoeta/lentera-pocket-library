@@ -1,5 +1,25 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPaperSwipe, createReaderChrome, enhanceCards, getStickyOffset, initFastScrollGuard, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
+import {
+  animateGridStagger,
+  animateReaderEnter,
+  animateReaderExit,
+  animateTabTransition,
+  bindAnimatedDialogDismiss,
+  closeAnimatedDialog,
+  createPaperSwipe,
+  createReaderChrome,
+  enhanceCards,
+  getStickyOffset,
+  getTabDirection,
+  initFastScrollGuard,
+  initMenuPill,
+  initSmoothScroll,
+  IOS_EASE,
+  MOTION_DURATION,
+  openAnimatedDialog,
+} from '../../public/motion-ui.js';
 
 function mockRect(el: Element, rect: Partial<DOMRect>) {
   Object.defineProperty(el, 'getBoundingClientRect', {
@@ -366,5 +386,105 @@ describe('Motion & Lenis UI', () => {
     expect(revealed.style.willChange).toBe('');
     stop();
     expect(revealed.style.willChange).toBe('');
+  });
+
+  it('menghitung arah tab iOS, animasi tab, stagger grid, dan mematikan semua motion saat prefers-reduced-motion aktif', async () => {
+    expect(IOS_EASE).toEqual([0.32, 0.72, 0, 1]);
+    expect(MOTION_DURATION.page).toBe(0.38);
+    expect(getTabDirection('shelf', 'stats')).toBe(1);
+    expect(getTabDirection('stats', 'target')).toBe(1);
+    expect(getTabDirection('target', 'settings')).toBe(1);
+    expect(getTabDirection('settings', 'shelf')).toBe(-1);
+    expect(getTabDirection('shelf', 'shelf')).toBe(0);
+
+    const panel = document.createElement('section');
+    const grid = document.createElement('div');
+    const b1 = document.createElement('div');
+    b1.className = 'book';
+    const b2 = document.createElement('div');
+    b2.className = 'book';
+    grid.append(b1, b2);
+    document.body.append(panel, grid);
+
+    await animateTabTransition(panel, 1);
+    expect(panel.style.transform).toBe('');
+    expect(panel.style.opacity).toBe('');
+    expect(panel.style.willChange).toBe('');
+
+    animateGridStagger(grid);
+    setReducedMotion(true);
+    await animateTabTransition(panel, -1);
+    animateGridStagger(grid);
+    expect(panel.style.transform).toBe('');
+    expect(b1.style.transform).toBe('');
+    expect(b2.style.willChange).toBe('');
+  });
+
+  it('menganimasikan reader masuk dari kartu dan keluar bersih tanpa meninggalkan style inline', async () => {
+    const reader = document.createElement('div');
+    document.body.append(reader);
+    const originRect = { left: 20, top: 100, width: 140, height: 210, right: 160, bottom: 310, x: 20, y: 100, toJSON: () => ({}) } as DOMRect;
+
+    await animateReaderEnter(reader, { originRect });
+    expect(reader.style.transform).toBe('');
+    expect(reader.style.opacity).toBe('');
+    expect(reader.style.willChange).toBe('');
+
+    let closed = false;
+    await animateReaderExit(reader, () => { closed = true; });
+    expect(closed).toBe(true);
+    expect(reader.style.transform).toBe('');
+
+    setReducedMotion(true);
+    let instantClosed = false;
+    await animateReaderExit(reader, () => { instantClosed = true; });
+    expect(instantClosed).toBe(true);
+  });
+
+  it('membuka dan menutup dialog dengan animasi halus serta membersihkan state closing', async () => {
+    const dlg = document.createElement('dialog') as HTMLDialogElement & { open: boolean };
+    let isOpen = false;
+    Object.defineProperty(dlg, 'open', { configurable: true, get: () => isOpen });
+    dlg.showModal = vi.fn(() => {
+      isOpen = true;
+      dlg.setAttribute('open', '');
+    });
+    dlg.close = vi.fn(() => {
+      isOpen = false;
+      dlg.removeAttribute('open');
+    });
+    document.body.append(dlg);
+
+    bindAnimatedDialogDismiss(dlg);
+    openAnimatedDialog(dlg);
+    expect(dlg.showModal).toHaveBeenCalledTimes(1);
+    expect(dlg.open).toBe(true);
+
+    await closeAnimatedDialog(dlg);
+    expect(dlg.close).toHaveBeenCalledTimes(1);
+    expect(dlg.open).toBe(false);
+    expect(dlg.classList.contains('is-closing')).toBe(false);
+    expect(dlg.style.transform).toBe('');
+
+    setReducedMotion(true);
+    openAnimatedDialog(dlg);
+    expect(dlg.open).toBe(true);
+    await closeAnimatedDialog(dlg);
+    expect(dlg.open).toBe(false);
+  });
+
+  it('mendefinisikan token iOS easing, tactile press, lipatan tengah PDF Mode Pas, dan prefers-reduced-motion di CSS/JS', () => {
+    const css = readFileSync(resolve(process.cwd(), 'public/style.css'), 'utf8');
+    const pdfJs = readFileSync(resolve(process.cwd(), 'public/pdf-reader.js'), 'utf8');
+
+    expect(css).toContain('--ease-ios:cubic-bezier(0.32, 0.72, 0, 1)');
+    expect(css).toContain('.btn:not(:disabled):active{transform:scale(.97)}');
+    expect(css).toContain('.nav-fab:active{transform:translateY(-12px) scale(.9)');
+    expect(css).toContain('.pdf-spine-crease');
+    expect(css).toContain('backdrop-in');
+    expect(css).toContain('@media(prefers-reduced-motion:reduce)');
+
+    expect(pdfJs).toContain('flippingTime: prefersReducedMotion() ? 1 : 380');
+    expect(pdfJs).toContain('jumpPageImmediate');
   });
 });

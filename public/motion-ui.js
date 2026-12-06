@@ -1,6 +1,25 @@
 import { animate, hover, inView } from './vendor/motion.mjs';
 import Lenis from './vendor/lenis.mjs';
 
+export const IOS_EASE = [0.32, 0.72, 0, 1];
+export const MOTION_DURATION = { page: 0.38, ui: 0.28, exit: 0.22, press: 0.16 };
+export const TAB_ORDER = { shelf: 0, favorite: 0, stats: 1, target: 2, settings: 3 };
+
+export function getTabDirection(fromView, toView) {
+  const a = TAB_ORDER[fromView] ?? 0;
+  const b = TAB_ORDER[toView] ?? 0;
+  if (b > a) return 1;
+  if (b < a) return -1;
+  return 0;
+}
+
+function safeClearStyles(el) {
+  if (!el?.style) return;
+  el.style.transform = '';
+  el.style.opacity = '';
+  el.style.willChange = '';
+}
+
 export function prefersReducedMotion() {
   return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 }
@@ -72,7 +91,7 @@ export function initMenuPill(container, { activeSelector, storageKey } = {}) {
       const anim = animate(
         pill,
         { x: rect.x, y: rect.y, width: rect.width, height: rect.height, opacity: 1 },
-        { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+        { duration: MOTION_DURATION.ui, ease: IOS_EASE },
       );
       currentAnim = anim;
       Promise.resolve(anim?.finished).then(
@@ -258,9 +277,15 @@ export function initSmoothScroll() {
 /**
  * Memberikan animasi fade-in bertahap saat kartu masuk layar dan hover scale halus memakai Motion.
  */
-export function enhanceCards(elements, { staggerStep = 0.025, maxStagger = 6 } = {}) {
+export function enhanceCards(elements, { staggerStep = 0.035, maxStagger = 10 } = {}) {
   const list = [...(elements || [])];
-  if (!list.length || prefersReducedMotion()) return () => {};
+  if (!list.length || prefersReducedMotion()) {
+    for (const el of list) {
+      if (el.dataset) el.dataset.cardRevealed = '1';
+      if (el.style?.opacity === '0') safeClearStyles(el);
+    }
+    return () => {};
+  }
 
   const cleanups = [];
   const hasIO = typeof IntersectionObserver !== 'undefined';
@@ -270,18 +295,22 @@ export function enhanceCards(elements, { staggerStep = 0.025, maxStagger = 6 } =
     const delay = Math.min(index, maxStagger) * staggerStep;
     if (hasIO && el.dataset.cardRevealed !== '1') {
       el.style.opacity = '0';
-      el.style.transform = 'translateY(6px)';
+      el.style.transform = 'translate3d(0, 14px, 0) scale(0.985)';
       try {
         const stopInView = inView(
           el,
           () => {
             if (el.dataset.cardRevealed === '1') return;
             el.dataset.cardRevealed = '1';
-            el.style.willChange = 'transform';
-            const anim = animate(el, { opacity: [0, 1], y: [6, 0] }, { duration: 0.2, delay, ease: [0.22, 1, 0.36, 1] });
+            el.style.willChange = 'transform, opacity';
+            const anim = animate(
+              el,
+              { opacity: [0, 1], y: [14, 0], scale: [0.985, 1] },
+              { duration: MOTION_DURATION.ui, delay, ease: IOS_EASE },
+            );
             Promise.resolve(anim?.finished).then(
-              () => { el.style.willChange = ''; },
-              () => { el.style.willChange = ''; },
+              () => safeClearStyles(el),
+              () => safeClearStyles(el),
             );
           },
           { amount: 'some' },
@@ -289,9 +318,7 @@ export function enhanceCards(elements, { staggerStep = 0.025, maxStagger = 6 } =
         if (typeof stopInView === 'function') cleanups.push(stopInView);
       } catch {
         el.dataset.cardRevealed = '1';
-        el.style.opacity = '';
-        el.style.transform = '';
-        el.style.willChange = '';
+        safeClearStyles(el);
       }
     } else if (el.dataset.cardRevealed !== '1') {
       el.dataset.cardRevealed = '1';
@@ -302,9 +329,9 @@ export function enhanceCards(elements, { staggerStep = 0.025, maxStagger = 6 } =
         const stopHover = hover(el, () => {
           if (document.documentElement.classList.contains('is-scrolling')) return undefined;
           el.style.willChange = 'transform';
-          animate(el, { scale: 1.03 }, { duration: 0.16, ease: [0.22, 1, 0.36, 1] });
+          animate(el, { scale: 1.025 }, { duration: 0.18, ease: IOS_EASE });
           return () => {
-            const resetAnim = animate(el, { scale: 1 }, { duration: 0.16, ease: [0.22, 1, 0.36, 1] });
+            const resetAnim = animate(el, { scale: 1 }, { duration: 0.18, ease: IOS_EASE });
             Promise.resolve(resetAnim?.finished).then(
               () => { el.style.willChange = ''; },
               () => { el.style.willChange = ''; },
@@ -812,6 +839,346 @@ export function animatePaperSlide(sheetEl, dir, { startX = 0, duration = 0.34, o
   } catch {
     finish();
   }
+}
+
+const tabAnims = new WeakMap();
+const gridStaggerAnims = new WeakMap();
+const readerAnims = new WeakMap();
+const readerCancelTokens = new WeakMap();
+const dialogAnims = new WeakMap();
+const dialogClosing = new WeakSet();
+const boundDialogs = new WeakSet();
+const sheetAnims = new WeakMap();
+
+export function animateTabTransition(panelEl, direction = 1) {
+  if (!panelEl) return Promise.resolve();
+  tabAnims.get(panelEl)?.stop?.();
+  tabAnims.delete(panelEl);
+
+  if (prefersReducedMotion()) {
+    safeClearStyles(panelEl);
+    return Promise.resolve();
+  }
+
+  const shiftX = direction > 0 ? 22 : direction < 0 ? -22 : 0;
+  panelEl.style.willChange = 'transform, opacity';
+  try {
+    const anim = animate(
+      panelEl,
+      { x: [shiftX, 0], scale: [0.98, 1], opacity: [0, 1] },
+      { duration: MOTION_DURATION.page, ease: IOS_EASE },
+    );
+    tabAnims.set(panelEl, anim);
+    const cleanup = () => {
+      if (tabAnims.get(panelEl) === anim) {
+        tabAnims.delete(panelEl);
+        safeClearStyles(panelEl);
+      }
+    };
+    return Promise.resolve(anim?.finished).then(cleanup, cleanup);
+  } catch {
+    safeClearStyles(panelEl);
+    return Promise.resolve();
+  }
+}
+
+export function animateGridStagger(containerEl, { staggerStep = 0.035, maxStagger = 8 } = {}) {
+  if (!containerEl) return;
+  const prevAnims = gridStaggerAnims.get(containerEl);
+  if (prevAnims) {
+    for (const a of prevAnims) a?.stop?.();
+    gridStaggerAnims.delete(containerEl);
+  }
+
+  const cards = [...containerEl.querySelectorAll('.book')];
+  if (!cards.length || prefersReducedMotion()) {
+    for (const card of cards) safeClearStyles(card);
+    return;
+  }
+
+  const batch = [];
+  const limit = Math.min(cards.length, maxStagger + 4);
+  for (let i = 0; i < limit; i++) {
+    const card = cards[i];
+    if (card.dataset) card.dataset.cardRevealed = '1';
+    card.style.willChange = 'transform, opacity';
+    try {
+      const anim = animate(
+        card,
+        { opacity: [0, 1], y: [10, 0], scale: [0.985, 1] },
+        { duration: 0.26, delay: Math.min(i, maxStagger) * staggerStep, ease: IOS_EASE },
+      );
+      batch.push(anim);
+      Promise.resolve(anim?.finished).then(
+        () => safeClearStyles(card),
+        () => safeClearStyles(card),
+      );
+    } catch {
+      safeClearStyles(card);
+    }
+  }
+  gridStaggerAnims.set(containerEl, batch);
+}
+
+function cancelReaderMotion(readerEl) {
+  if (!readerEl) return;
+  const prevToken = readerCancelTokens.get(readerEl);
+  if (prevToken) prevToken.cancelled = true;
+  readerAnims.get(readerEl)?.stop?.();
+  readerAnims.delete(readerEl);
+}
+
+export function animateReaderEnter(readerEl, { originRect = null } = {}) {
+  if (!readerEl) return Promise.resolve();
+  cancelReaderMotion(readerEl);
+
+  if (prefersReducedMotion()) {
+    safeClearStyles(readerEl);
+    return Promise.resolve();
+  }
+
+  let ox = 0;
+  let oy = 24;
+  if (originRect && Number.isFinite(originRect.width) && originRect.width > 0) {
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
+    const cx = originRect.left + originRect.width / 2;
+    const cy = originRect.top + originRect.height / 2;
+    ox = Math.max(-36, Math.min(36, Math.round((cx - vw / 2) * 0.14)));
+    oy = Math.max(-44, Math.min(44, Math.round((cy - vh / 2) * 0.14)));
+  }
+
+  readerEl.style.willChange = 'transform, opacity';
+  try {
+    const anim = animate(
+      readerEl,
+      { x: [ox, 0], y: [oy, 0], scale: [0.94, 1], opacity: [0, 1] },
+      { duration: MOTION_DURATION.page, ease: IOS_EASE },
+    );
+    readerAnims.set(readerEl, anim);
+    const cleanup = () => {
+      if (readerAnims.get(readerEl) === anim) {
+        readerAnims.delete(readerEl);
+        safeClearStyles(readerEl);
+      }
+    };
+    return Promise.resolve(anim?.finished).then(cleanup, cleanup);
+  } catch {
+    safeClearStyles(readerEl);
+    return Promise.resolve();
+  }
+}
+
+export function animateReaderExit(readerEl, onComplete) {
+  if (!readerEl) {
+    onComplete?.();
+    return Promise.resolve();
+  }
+  cancelReaderMotion(readerEl);
+
+  if (prefersReducedMotion()) {
+    safeClearStyles(readerEl);
+    onComplete?.();
+    return Promise.resolve();
+  }
+
+  const token = { cancelled: false };
+  readerCancelTokens.set(readerEl, token);
+  readerEl.style.willChange = 'transform, opacity';
+  try {
+    const anim = animate(
+      readerEl,
+      { y: [0, 18], scale: [1, 0.96], opacity: [1, 0] },
+      { duration: MOTION_DURATION.exit, ease: IOS_EASE },
+    );
+    readerAnims.set(readerEl, anim);
+    const finish = () => {
+      if (readerAnims.get(readerEl) === anim) readerAnims.delete(readerEl);
+      if (token.cancelled) return;
+      safeClearStyles(readerEl);
+      onComplete?.();
+    };
+    return Promise.resolve(anim?.finished).then(finish, finish);
+  } catch {
+    safeClearStyles(readerEl);
+    onComplete?.();
+    return Promise.resolve();
+  }
+}
+
+export function openAnimatedDialog(dialogEl) {
+  if (!dialogEl) return;
+  dialogClosing.delete(dialogEl);
+  dialogEl.classList?.remove('is-closing');
+  dialogAnims.get(dialogEl)?.stop?.();
+  dialogAnims.delete(dialogEl);
+
+  if (typeof dialogEl.showModal === 'function') {
+    if (!dialogEl.open) dialogEl.showModal();
+  } else {
+    dialogEl.setAttribute('open', '');
+  }
+
+  if (prefersReducedMotion()) {
+    safeClearStyles(dialogEl);
+    return;
+  }
+
+  dialogEl.style.willChange = 'transform, opacity';
+  try {
+    const anim = animate(
+      dialogEl,
+      { opacity: [0, 1], scale: [0.95, 1], y: [14, 0] },
+      { duration: MOTION_DURATION.ui, ease: IOS_EASE },
+    );
+    dialogAnims.set(dialogEl, anim);
+    const cleanup = () => {
+      if (dialogAnims.get(dialogEl) === anim) {
+        dialogAnims.delete(dialogEl);
+        safeClearStyles(dialogEl);
+      }
+    };
+    Promise.resolve(anim?.finished).then(cleanup, cleanup);
+  } catch {
+    safeClearStyles(dialogEl);
+  }
+}
+
+export function closeAnimatedDialog(dialogEl) {
+  if (!dialogEl) return Promise.resolve();
+  const isOpen = Boolean(dialogEl.open || dialogEl.hasAttribute?.('open'));
+  if (!isOpen || dialogClosing.has(dialogEl)) return Promise.resolve();
+
+  dialogAnims.get(dialogEl)?.stop?.();
+  dialogAnims.delete(dialogEl);
+
+  const finalize = () => {
+    dialogClosing.delete(dialogEl);
+    dialogEl.classList?.remove('is-closing');
+    safeClearStyles(dialogEl);
+    if (typeof dialogEl.close === 'function') {
+      if (dialogEl.open) dialogEl.close();
+    } else {
+      dialogEl.removeAttribute('open');
+    }
+  };
+
+  if (prefersReducedMotion()) {
+    finalize();
+    return Promise.resolve();
+  }
+
+  dialogClosing.add(dialogEl);
+  dialogEl.classList?.add('is-closing');
+  dialogEl.style.willChange = 'transform, opacity';
+  try {
+    const anim = animate(
+      dialogEl,
+      { opacity: [1, 0], scale: [1, 0.95], y: [0, 10] },
+      { duration: MOTION_DURATION.exit, ease: IOS_EASE },
+    );
+    dialogAnims.set(dialogEl, anim);
+    return Promise.resolve(anim?.finished).then(finalize, finalize);
+  } catch {
+    finalize();
+    return Promise.resolve();
+  }
+}
+
+export function bindAnimatedDialogDismiss(dialogEl) {
+  if (!dialogEl || boundDialogs.has(dialogEl)) return;
+  boundDialogs.add(dialogEl);
+
+  dialogEl.addEventListener('cancel', event => {
+    event.preventDefault();
+    void closeAnimatedDialog(dialogEl);
+  });
+
+  dialogEl.addEventListener('click', event => {
+    if (event.target !== dialogEl) return;
+    const rect = dialogEl.getBoundingClientRect?.();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const inside = event.clientX >= rect.left && event.clientX <= rect.right
+        && event.clientY >= rect.top && event.clientY <= rect.bottom;
+      if (inside) return;
+    }
+    void closeAnimatedDialog(dialogEl);
+  });
+
+  dialogEl.querySelectorAll('form[method="dialog"]').forEach(form => {
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      void closeAnimatedDialog(dialogEl);
+    });
+  });
+}
+
+export function animateSheetOpen(sheetEl, backdropEl) {
+  if (backdropEl) {
+    sheetAnims.get(backdropEl)?.stop?.();
+    backdropEl.hidden = false;
+  }
+  if (!sheetEl) return;
+  sheetAnims.get(sheetEl)?.stop?.();
+  sheetEl.hidden = false;
+
+  if (prefersReducedMotion()) {
+    safeClearStyles(sheetEl);
+    safeClearStyles(backdropEl);
+    return;
+  }
+
+  if (backdropEl) {
+    try {
+      const bAnim = animate(backdropEl, { opacity: [0, 1] }, { duration: MOTION_DURATION.ui, ease: IOS_EASE });
+      sheetAnims.set(backdropEl, bAnim);
+      Promise.resolve(bAnim?.finished).then(() => { if (sheetAnims.get(backdropEl) === bAnim) safeClearStyles(backdropEl); }, () => {});
+    } catch {
+      safeClearStyles(backdropEl);
+    }
+  }
+  sheetEl.style.willChange = 'transform, opacity';
+  try {
+    const sAnim = animate(sheetEl, { y: [26, 0], scale: [0.98, 1], opacity: [0, 1] }, { duration: MOTION_DURATION.ui, ease: IOS_EASE });
+    sheetAnims.set(sheetEl, sAnim);
+    Promise.resolve(sAnim?.finished).then(() => { if (sheetAnims.get(sheetEl) === sAnim) safeClearStyles(sheetEl); }, () => {});
+  } catch {
+    safeClearStyles(sheetEl);
+  }
+}
+
+export function animateSheetClose(sheetEl, backdropEl, onComplete) {
+  if (backdropEl) sheetAnims.get(backdropEl)?.stop?.();
+  if (sheetEl) sheetAnims.get(sheetEl)?.stop?.();
+
+  const finalize = () => {
+    if (backdropEl) { backdropEl.hidden = true; safeClearStyles(backdropEl); }
+    if (sheetEl) { sheetEl.hidden = true; safeClearStyles(sheetEl); }
+    onComplete?.();
+  };
+
+  if (prefersReducedMotion() || (!sheetEl && !backdropEl) || (sheetEl?.hidden && backdropEl?.hidden)) {
+    finalize();
+    return Promise.resolve();
+  }
+
+  const jobs = [];
+  if (backdropEl && !backdropEl.hidden) {
+    try {
+      const bAnim = animate(backdropEl, { opacity: [1, 0] }, { duration: MOTION_DURATION.exit, ease: IOS_EASE });
+      sheetAnims.set(backdropEl, bAnim);
+      jobs.push(bAnim?.finished);
+    } catch {}
+  }
+  if (sheetEl && !sheetEl.hidden) {
+    sheetEl.style.willChange = 'transform, opacity';
+    try {
+      const sAnim = animate(sheetEl, { y: [0, 22], scale: [1, 0.98], opacity: [1, 0] }, { duration: MOTION_DURATION.exit, ease: IOS_EASE });
+      sheetAnims.set(sheetEl, sAnim);
+      jobs.push(sAnim?.finished);
+    } catch {}
+  }
+  return Promise.all(jobs).then(finalize, finalize);
 }
 
 

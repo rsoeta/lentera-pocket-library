@@ -1,7 +1,25 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
 import { applyActivity, createReadingClock, dayKey, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
-import { createPaperSwipe, createReaderChrome, enhanceCards, initFastScrollGuard, initMenuPill, initSmoothScroll, startEpubPaperTurn } from './motion-ui.js';
+import {
+  animateGridStagger,
+  animateReaderEnter,
+  animateReaderExit,
+  animateSheetClose,
+  animateSheetOpen,
+  animateTabTransition,
+  bindAnimatedDialogDismiss,
+  closeAnimatedDialog,
+  createPaperSwipe,
+  createReaderChrome,
+  enhanceCards,
+  getTabDirection,
+  initFastScrollGuard,
+  initMenuPill,
+  initSmoothScroll,
+  openAnimatedDialog,
+  startEpubPaperTurn,
+} from './motion-ui.js';
 import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
 import { createThemeController } from './theme.js';
@@ -265,17 +283,14 @@ function sameChildOrder(parent, nodes) {
   }
   return true;
 }
-function playTabEnter(panelEl) {
-  if (!panelEl) return;
-  panelEl.classList.remove('tab-enter');
-  void panelEl.offsetWidth;
-  panelEl.classList.add('tab-enter');
-}
 const navPill = initMenuPill($('#bottom-nav'), { activeSelector: 'a[aria-current="page"]', storageKey: 'lentera-nav-pill' });
 const filterPill = initMenuPill($('#shelf-filters'), { activeSelector: 'button[aria-pressed="true"]' });
 const themePill = initMenuPill($('#theme-options'), { activeSelector: 'button[aria-pressed="true"]' });
 const statsRangePill = initMenuPill($('#stats-range'), { activeSelector: 'button[aria-pressed="true"]' });
-function applyViewState(nextView, { animate = false } = {}) {
+for (const dlgId of ['#book-menu-dialog', '#category-dialog', '#rename-dialog', '#toc-dialog', '#install-ios-dialog', '#translate-confirm-dialog']) {
+  bindAnimatedDialogDismiss($(dlgId));
+}
+function applyViewState(nextView, { animate = false, direction = 0 } = {}) {
   view = nextView;
   const activePanel = view === 'stats' ? $('#statistics') : view === 'target' ? $('#target-view') : view === 'settings' ? $('#preferences') : $('#library-content');
   $('#library-content').hidden = !['shelf', 'favorite'].includes(view);
@@ -289,7 +304,7 @@ function applyViewState(nextView, { animate = false } = {}) {
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
-  if (animate) playTabEnter(activePanel);
+  if (animate) animateTabTransition(activePanel, direction);
 }
 let goalToastTimer;
 function showGoalToast(message) {
@@ -362,7 +377,7 @@ function refreshDailyGoalUi({ allowCelebrate = false } = {}) {
     const contBtn = $(`#${prefix}-continue-btn`);
     if (contBtn) {
       contBtn.hidden = !targetBook;
-      contBtn.onclick = targetBook ? () => openBook(targetBook.id) : null;
+      contBtn.onclick = targetBook ? () => openBook(targetBook.id, true, { originRect: contBtn.getBoundingClientRect?.() }) : null;
     }
   }
   renderGoalCalendar(g);
@@ -392,14 +407,36 @@ function renderCategoryBar(baseList) {
   const bar = $('#category-bar');
   if (!bar) return;
   const counts = countBooksByCategory(baseList);
-  bar.replaceChildren(...FILTER_CATEGORIES.map(cat => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
+  const existingBtns = new Map([...bar.querySelectorAll('button[data-cat]')].map(b => [b.dataset.cat, b]));
+  const chips = FILTER_CATEGORIES.map(cat => {
+    let btn = existingBtns.get(cat);
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.cat = cat;
+      btn.setAttribute('role', 'tab');
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'chip-label';
+      labelSpan.textContent = cat;
+      const countSpan = document.createElement('span');
+      countSpan.className = 'chip-count';
+      btn.append(labelSpan, countSpan);
+    }
     const isActive = cat === selectedCategory;
     btn.className = isActive ? 'category-chip active' : 'category-chip';
-    btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(isActive));
-    btn.textContent = `${cat} (${counts[cat] || 0})`;
+    const countSpan = btn.querySelector('.chip-count');
+    const nextCountStr = String(counts[cat] || 0);
+    if (countSpan) {
+      const prevCountStr = countSpan.dataset.count;
+      countSpan.textContent = ` (${nextCountStr})`;
+      countSpan.dataset.count = nextCountStr;
+      if (prevCountStr !== undefined && prevCountStr !== nextCountStr) {
+        countSpan.classList.remove('chip-count-bump');
+        void countSpan.offsetWidth;
+        countSpan.classList.add('chip-count-bump');
+      }
+    }
     btn.onclick = () => {
       selectedCategory = cat;
       saveSelectedCategory(cat);
@@ -408,7 +445,8 @@ function renderCategoryBar(baseList) {
       smoothScroll.resize();
     };
     return btn;
-  }));
+  });
+  if (!sameChildOrder(bar, chips)) bar.replaceChildren(...chips);
 }
 function renderGridFromCache({ animateGrid = false } = {}) {
   const q = $('#search').value.trim().toLowerCase();
@@ -429,9 +467,7 @@ function renderGridFromCache({ animateGrid = false } = {}) {
     cleanupGridCards = enhanceCards(grid.querySelectorAll('.book'));
   }
   if (animateGrid) {
-    grid.classList.remove('grid-fade');
-    void grid.offsetWidth;
-    grid.classList.add('grid-fade');
+    animateGridStagger(grid);
   }
   const isCategoryEmpty = books.length > 0 && list.length === 0 && selectedCategory !== 'Semua' && !q;
   if ($('#category-empty')) $('#category-empty').hidden = !isCategoryEmpty;
@@ -439,7 +475,7 @@ function renderGridFromCache({ animateGrid = false } = {}) {
   $('#empty').hidden = books.length > 0;
   $('#status').textContent = books.length ? `${books.length} buku di rak${q || activeFilter !== 'all' || selectedCategory !== 'Semua' ? ` · ${list.length} cocok` : ''}` : '';
   const c = $('#continue'); c.hidden = !last || !!q || view !== 'shelf';
-  if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = getDisplayTitle(last); c.onclick = () => openBook(last.id); }
+  if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = getDisplayTitle(last); c.onclick = () => openBook(last.id, true, { originRect: c.getBoundingClientRect?.() }); }
   refreshDailyGoalUi();
 }
 function switchView(nextView, { push = true } = {}) {
@@ -448,9 +484,11 @@ function switchView(nextView, { push = true } = {}) {
     navPill.update(false);
     return;
   }
+  const prevView = view;
+  const direction = getTabDirection(prevView, nextView);
   if (R.hidden) viewScroll[view] = window.scrollY || 0;
   if (push) history.pushState({ view: nextView }, '', VIEW_PATHS[nextView]);
-  applyViewState(nextView, { animate: true });
+  applyViewState(nextView, { animate: true, direction });
   navPill.update(false);
   if (view === 'shelf' || view === 'favorite') {
     if (booksLoaded) renderGridFromCache();
@@ -735,11 +773,7 @@ function openBookMenuDialog(book) {
       openRenameDialog(book);
     };
   }
-  if (typeof dlg.showModal === 'function') {
-    if (!dlg.open) dlg.showModal();
-  } else {
-    dlg.setAttribute('open', '');
-  }
+  openAnimatedDialog(dlg);
 }
 function openCategoryDialog(book) {
   const dlg = $('#category-dialog');
@@ -797,7 +831,7 @@ function openCategoryDialog(book) {
   };
   renderOptions();
 
-  if (cancelBtn) cancelBtn.onclick = () => { if (dlg.open) dlg.close(); };
+  if (cancelBtn) cancelBtn.onclick = () => { void closeAnimatedDialog(dlg); };
 
   form.onsubmit = async e => {
     e.preventDefault();
@@ -815,17 +849,13 @@ function openCategoryDialog(book) {
       cur.categories = finalCats;
       delete cur.category;
     }
-    if (dlg.open) dlg.close();
+    await closeAnimatedDialog(dlg);
     renderGridFromCache({ animateGrid: true });
     smoothScroll.resize();
     showNotice(`Kategori diubah ke "${finalCats.join(' + ')}".`);
   };
 
-  if (typeof dlg.showModal === 'function') {
-    if (!dlg.open) dlg.showModal();
-  } else {
-    dlg.setAttribute('open', '');
-  }
+  openAnimatedDialog(dlg);
 }
 function openRenameDialog(book) {
   const dlg = $('#rename-dialog');
@@ -851,7 +881,7 @@ function openRenameDialog(book) {
       cur.displayTitle = nextVal;
       $('#rtitle').textContent = getDisplayTitle(cur);
     }
-    if (dlg.open) dlg.close();
+    await closeAnimatedDialog(dlg);
     await render();
     showNotice('Judul tampil berhasil diperbarui.');
   };
@@ -865,17 +895,13 @@ function openRenameDialog(book) {
         delete cur.displayTitle;
         $('#rtitle').textContent = getDisplayTitle(cur);
       }
-      if (dlg.open) dlg.close();
+      await closeAnimatedDialog(dlg);
       await render();
       showNotice('Judul tampil dikembalikan ke default.');
     };
   }
 
-  if (typeof dlg.showModal === 'function') {
-    if (!dlg.open) dlg.showModal();
-  } else {
-    dlg.setAttribute('open', '');
-  }
+  openAnimatedDialog(dlg);
   input.focus();
   input.select();
 }
@@ -972,7 +998,7 @@ function card(b, isLastRead = false) {
   el.append(cov, catRow, titleWrap, m, bar, actions);
   el.onclick = () => {
     if (Date.now() < suppressClickUntil) return;
-    openBook(b.id);
+    openBook(b.id, true, { originRect: el.getBoundingClientRect?.() });
   };
   return el;
 }
@@ -1283,16 +1309,19 @@ function openTypographySheet() {
   if (!sheet || !backdrop) return;
   ensureTypographyFontsLoaded();
   syncTypographySheetUi();
-  backdrop.hidden = false;
-  sheet.hidden = false;
+  animateSheetOpen(sheet, backdrop);
   if ($('#typo-btn')) $('#typo-btn').setAttribute('aria-expanded', 'true');
   readerChrome.hold();
 }
-function closeTypographySheet() {
+function closeTypographySheet({ immediate = false } = {}) {
   const sheet = $('#typo-sheet');
   const backdrop = $('#typo-backdrop');
-  if (backdrop) backdrop.hidden = true;
-  if (sheet) sheet.hidden = true;
+  if (immediate) {
+    if (backdrop) backdrop.hidden = true;
+    if (sheet) sheet.hidden = true;
+  } else {
+    void animateSheetClose(sheet, backdrop);
+  }
   if ($('#typo-btn')) $('#typo-btn').setAttribute('aria-expanded', 'false');
   if (!R.hidden && cur?.type !== 'pdf') readerChrome.show(true);
 }
@@ -1715,27 +1744,23 @@ function handleTranslateButtonClick() {
   const dlg = $('#translate-confirm-dialog');
   if (!confirmed && dlg) {
     if ($('#translate-confirm-cancel')) {
-      $('#translate-confirm-cancel').onclick = () => { if (dlg.open) dlg.close(); };
+      $('#translate-confirm-cancel').onclick = () => { void closeAnimatedDialog(dlg); };
     }
     if ($('#translate-confirm-ok')) {
-      $('#translate-confirm-ok').onclick = () => {
+      $('#translate-confirm-ok').onclick = async () => {
         try { localStorage.setItem(TRANSLATE_CONFIRMED_KEY, '1'); } catch {}
-        if (dlg.open) dlg.close();
+        await closeAnimatedDialog(dlg);
         void startPageTranslation();
       };
     }
-    if (typeof dlg.showModal === 'function') {
-      if (!dlg.open) dlg.showModal();
-    } else {
-      dlg.setAttribute('open', '');
-    }
+    openAnimatedDialog(dlg);
     return;
   }
   void startPageTranslation();
 }
 if ($('#translate-btn')) $('#translate-btn').onclick = handleTranslateButtonClick;
 if ($('#translate-show-original')) $('#translate-show-original').onclick = restoreOriginalText;
-async function openBook(id, push = true) {
+async function openBook(id, push = true, { originRect = null } = {}) {
   const seq = ++openSeq;
   try {
     clock.pause(); readerReady = false;
@@ -1745,9 +1770,12 @@ async function openBook(id, push = true) {
     if (seq !== openSeq) return;
     if (!cur) throw new BookFormatError('Buku tidak ditemukan di rak.');
     const book = cur;
+    const wasHidden = R.hidden;
     if (R.hidden) viewScroll[view] = window.scrollY || 0;
     if (push) history.pushState({ book: id, view }, '', '#baca');
-    $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = getDisplayTitle(cur);
+    $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false;
+    if (wasHidden) animateReaderEnter(R, { originRect });
+    $('#rtitle').textContent = getDisplayTitle(cur);
     if ($('#lang-badge')) $('#lang-badge').hidden = true;
     if ($('#translate-btn')) $('#translate-btn').hidden = true;
     void wakeLockCtrl.acquire();
@@ -1857,7 +1885,7 @@ function renderToc() {
   $('#toc-list').replaceChildren(...epubBook.toc.map(item => {
     const button = document.createElement('button'); button.textContent = item.title;
     button.setAttribute('aria-current', item.index === (cur.chapter || 0) ? 'true' : 'false');
-    button.onclick = () => { showEpubChapter(item.index, false, item.hash || ''); $('#toc-dialog').close(); };
+    button.onclick = () => { showEpubChapter(item.index, false, item.hash || ''); void closeAnimatedDialog($('#toc-dialog')); };
     return button;
   }));
 }
@@ -1961,7 +1989,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowRight' && idx < epubBook.chapters.length - 1) { e.preventDefault(); showEpubChapter(idx + 1, false, '', 1); }
   else if (e.key === 'ArrowLeft' && idx > 0) { e.preventDefault(); showEpubChapter(idx - 1, false, '', -1); }
 });
-$('#tocbtn').onclick = () => { if (epubBook) { readerChrome.hold(); renderToc(); $('#toc-dialog').showModal(); } };
+$('#tocbtn').onclick = () => { if (epubBook) { readerChrome.hold(); renderToc(); openAnimatedDialog($('#toc-dialog')); } };
 $('#toc-dialog').addEventListener('close', () => { if (!R.hidden) readerChrome.show(true); });
 function progress() {
   if (!cur || R.hidden) return;
@@ -1995,12 +2023,26 @@ function setFont(d) {
   applyTypographyPatch({ fontSize: nextSize }, { preservePosition: true });
 }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
-function closeReader() { openSeq++; clock.pause(); readerReady = false; closeTypographySheet(); restoreOriginalText(); curPdfDoc = null; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading'); delete R.dataset.readerTheme;
-  if ($('#lang-badge')) $('#lang-badge').hidden = true;
-  if ($('#translate-btn')) $('#translate-btn').hidden = true;
-  readerChrome.show(false); P.classList.remove('cover-page', 'cols-1', 'cols-2');
-  R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
-  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; syncReaderModeControls(); $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); applyTheme(); smoothScroll.resume(); smoothScroll.scrollInstant(viewScroll[view] || 0); navPill.update(true); render(); }
+function closeReader() {
+  const seq = ++openSeq;
+  clock.pause(); readerReady = false; closeTypographySheet({ immediate: true }); restoreOriginalText(); curPdfDoc = null; void wakeLockCtrl.release(); clearTimeout(saveT);
+  if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); }
+  const finalizeClose = () => {
+    if (seq !== openSeq) return;
+    pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading'); delete R.dataset.readerTheme;
+    if ($('#lang-badge')) $('#lang-badge').hidden = true;
+    if ($('#translate-btn')) $('#translate-btn').hidden = true;
+    readerChrome.show(false); P.classList.remove('cover-page', 'cols-1', 'cols-2');
+    R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
+    if ($('#toc-dialog').open) $('#toc-dialog').close();
+    R.hidden = true; syncReaderModeControls(); $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); applyTheme();
+    smoothScroll.resume(); smoothScroll.scrollInstant(viewScroll[view] || 0); navPill.update(true);
+    animateTabTransition($('#library'), 0);
+    render();
+  };
+  if (R.hidden) finalizeClose();
+  else animateReaderExit(R, finalizeClose);
+}
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => {
   if (e.state?.book) openBook(e.state.book, false);

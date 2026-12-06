@@ -1,6 +1,7 @@
 import Panzoom from './vendor/panzoom.js';
 import { PageFlip } from './vendor/page-flip.mjs';
 import { computePdfLayout, getSpreadPages, isMobileLandscape, normalizePdfFitMode } from './landscape-reader.js';
+import { prefersReducedMotion } from './motion-ui.js';
 
 // Migrate older scroll-based progress only when no exact page has been saved.
 export function savedPdfPage(book, total) {
@@ -112,7 +113,11 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
   sharpCanvas.className = 'pdf-sharp-canvas';
   sharpCanvas.setAttribute('aria-hidden', 'true');
   sharpCanvas.hidden = true;
-  flipHost.append(sharpCanvas);
+  const spineCrease = document.createElement('div');
+  spineCrease.className = 'pdf-spine-crease';
+  spineCrease.setAttribute('aria-hidden', 'true');
+  spineCrease.hidden = true;
+  flipHost.append(sharpCanvas, spineCrease);
 
   const isLight = typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light';
   const placeholderUrl = makePlaceholderUrl(isLight ? '#FDF6E3' : '#0b0906');
@@ -124,6 +129,25 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     const desired = Math.max(2.5, (devicePixelRatio || 1) * 2);
     const baseMax = Math.max(1, natural.width * fit, natural.height * fit);
     return Math.min(desired, maxSideLimit / baseMax);
+  }
+
+  function jumpPageImmediate(dir) {
+    const step = dir === 'prev'
+      ? (layout?.twoPage ? Math.max(1, currentSpread().left - 2) : Math.max(1, page - 1))
+      : (layout?.twoPage ? Math.min(doc.numPages, currentSpread().left + 2) : Math.min(doc.numPages, page + 1));
+    if (step === page) return;
+    sharpCanvas.hidden = true;
+    page = step;
+    anchorPage = step;
+    sharpPage = 0;
+    flipState = 'read';
+    flipHost.classList.remove('pdf-flipping');
+    try { pageFlip?.turnToPage(step - 1); } catch {}
+    updateToolbarButtons();
+    onPage(page, doc.numPages);
+    options.onLayoutChange?.(getLayoutSnapshot());
+    void renderSharpPage(page);
+    void ensureWindow(page);
   }
 
   function triggerFlip(dir, corner = 'top') {
@@ -138,6 +162,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       resetZoom(false);
       if (layout?.scrollable) { viewport.scrollTop = 0; viewport.scrollLeft = 0; }
       if (pageFlip && origFlipPrev) {
+        if (prefersReducedMotion() || flipState !== 'read') { jumpPageImmediate('prev'); return; }
         sharpCanvas.hidden = true;
         allowFlip = true;
         try { origFlipPrev(corner); } finally { allowFlip = false; }
@@ -155,6 +180,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       resetZoom(false);
       if (layout?.scrollable) { viewport.scrollTop = 0; viewport.scrollLeft = 0; }
       if (pageFlip && origFlipNext) {
+        if (prefersReducedMotion() || flipState !== 'read') { jumpPageImmediate('next'); return; }
         sharpCanvas.hidden = true;
         allowFlip = true;
         try { origFlipNext(corner); } finally { allowFlip = false; }
@@ -544,6 +570,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     flipBook.style.height = `${layout.totalH}px`;
     viewport.classList.toggle('pdf-two-page', layout.twoPage);
     viewport.classList.toggle('pdf-scrollable', layout.scrollable);
+    spineCrease.hidden = !layout.twoPage;
     panzoom.setOptions?.({ disablePan: false, disableZoom: false });
     panzoom.reset({ animate: false });
   }
@@ -576,6 +603,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
 
   function destroyPageFlip() {
     sharpCanvas.hidden = true;
+    flipHost.classList.remove('pdf-flipping');
     origFlipNext = null;
     origFlipPrev = null;
     origStartUserTouch = null;
@@ -585,7 +613,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
     pageFlip = null;
     flipHost.replaceChildren();
     flipBook.replaceChildren();
-    flipHost.append(flipBook, sharpCanvas);
+    flipHost.append(flipBook, sharpCanvas, spineCrease);
   }
 
   function initPageFlip(startPageNum) {
@@ -598,13 +626,13 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
       usePortrait: layout ? layout.usePortrait : true,
       showCover: false,
       startPage: startPageNum - 1,
-      flippingTime: 450,
+      flippingTime: prefersReducedMotion() ? 1 : 380,
       useMouseEvents: true,
       swipeDistance: 10,
       clickEvent: true,
       clickEventForward: true,
       drawShadow: true,
-      maxShadowOpacity: 0.35,
+      maxShadowOpacity: 0.4,
       mobileScrollSupport: layout ? layout.fitMode === 'width' : false,
       autoSize: true,
     });
@@ -647,6 +675,7 @@ export function createPdfReader(container, doc, book, onPage, onError, onToggleC
 
     pageFlip.on('changeState', e => {
       flipState = e.data;
+      flipHost.classList.toggle('pdf-flipping', flipState !== 'read');
       if (flipState !== 'read') {
         sharpCanvas.hidden = true;
       } else if (!dragActive) {
