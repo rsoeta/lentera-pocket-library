@@ -155,7 +155,7 @@ $('#file').onchange = async e => {
     try {
       const imported = await importBook(f);
       const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: f.size, added: Date.now() + i, progress: 0 };
-      if (imported.cover) book.cover = imported.cover;
+      if (imported.cover) book.cover = await shrinkCover(imported.cover).catch(() => imported.cover);
       if (imported.type === 'pdf') book.cover = await pdfCover(imported.data).catch(() => null);
       await tx('files', 'readwrite', s => s.put(imported.data, id));
       await putBook(book); added++;
@@ -165,6 +165,27 @@ $('#file').onchange = async e => {
   if (errors.length) showNotice(errors.join(' '), true);
   else if (added) showNotice(`${added} buku tersimpan di perangkat dan siap dibaca offline.`);
 };
+async function shrinkCover(src) {
+  if (!src || src.length < 40000) return src;
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxW = 300;
+        const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = c.getContext('2d');
+        if (!ctx) return resolve(src);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.78));
+      } catch { resolve(src); }
+    };
+    img.onerror = () => resolve(src);
+    img.src = src;
+  });
+}
 async function pdfCover(blob) {
   const lib = await loadPdf();
   const doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
@@ -176,15 +197,19 @@ async function pdfCover(blob) {
 }
 
 // ---------- Reader ----------
-let cur = null, pdfReader = null, epubBook = null, saveT;
+let cur = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
 const R = $('#reader'), P = $('#page');
 function applyTheme() { R.classList.toggle('night', settings.theme === 'night'); R.classList.toggle('light', settings.theme === 'light');
   document.querySelector('meta[name=theme-color]').content = settings.theme === 'night' ? '#000000' : settings.theme === 'light' ? '#f6ecd8' : '#0b0906'; }
 async function openBook(id, push = true) {
+  const seq = ++openSeq;
   try {
     clock.pause(); readerReady = false;
     clearTimeout(saveT); pdfReader?.destroy(); pdfReader = null; epubBook = null;
-    cur = books.find(b => b.id === id) || (await allBooks()).find(b => b.id === id); if (!cur) throw new BookFormatError('Buku tidak ditemukan di rak.');
+    cur = books.find(b => b.id === id) || (await allBooks()).find(b => b.id === id);
+    if (seq !== openSeq) return;
+    if (!cur) throw new BookFormatError('Buku tidak ditemukan di rak.');
+    const book = cur;
     if (push) history.pushState({ book: id }, '', '#baca');
     $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
@@ -194,18 +219,25 @@ async function openBook(id, push = true) {
     P.style.fontSize = settings.font + 'px';
     P.className = 'page' + (cur.type === 'pdf' ? ' pdf' : cur.type === 'txt' ? '' : ' rich'); P.textContent = 'Memuat…';
     const data = await getFile(id);
+    if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
     if (data == null) throw new BookFormatError('Isi buku tidak ditemukan di penyimpanan perangkat. Tambahkan ulang berkasnya.');
     if (cur.type === 'txt') { P.textContent = data; restore(); }
-    else if (cur.type === 'pdf') await renderPdf(data);
+    else if (cur.type === 'pdf') { await renderPdf(data); if (seq !== openSeq || cur?.id !== book.id || R.hidden) return; }
     else if (cur.type === 'epub') {
-      epubBook = await readableContent(cur, data);
-      if (!epubBook.chapters.length) throw new BookFormatError('EPUB ini tidak memiliki bab yang dapat ditampilkan.');
+      const loaded = await readableContent(cur, data);
+      if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
+      epubBook = loaded;
+      if (!epubBook.chapters?.length) throw new BookFormatError('EPUB ini tidak memiliki bab yang dapat ditampilkan.');
       renderToc(); showEpubChapter(Math.min(cur.chapter || 0, epubBook.chapters.length - 1), true);
     } else {
-      const content = await readableContent(cur, data); P.innerHTML = content.html; restore();
+      const content = await readableContent(cur, data);
+      if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
+      P.innerHTML = content.html; restore();
     }
     readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock();
-  } catch (error) { showReaderError(error); }
+  } catch (error) {
+    if (seq === openSeq) showReaderError(error);
+  }
 }
 function showReaderError(error) {
   clock.pause(); readerReady = false;
@@ -231,20 +263,29 @@ async function renderPdf(blob) {
   }, showReaderError);
   await pdfReader.show(pdfReader.page);
 }
+function findHashTarget(hash) {
+  if (!hash) return null;
+  const decoded = (() => { try { return decodeURIComponent(hash); } catch { return hash; } })();
+  const byId = document.getElementById(decoded);
+  if (byId && P.contains(byId)) return byId;
+  const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(decoded) : decoded.replace(/["\\]/g, '\\$&');
+  return P.querySelector(`[id="${esc}"],[name="${esc}"]`);
+}
 function renderToc() {
   $('#toc-title').textContent = cur.title;
   $('#toc-author').textContent = cur.author ? `oleh ${cur.author}` : '';
   $('#toc-list').replaceChildren(...epubBook.toc.map(item => {
     const button = document.createElement('button'); button.textContent = item.title;
     button.setAttribute('aria-current', item.index === (cur.chapter || 0) ? 'true' : 'false');
-    button.onclick = () => { showEpubChapter(item.index); $('#toc-dialog').close(); };
+    button.onclick = () => { showEpubChapter(item.index, false, item.hash || ''); $('#toc-dialog').close(); };
     return button;
   }));
 }
-function showEpubChapter(index, keepPosition = false) {
-  if (!epubBook) return;
+function showEpubChapter(index, keepPosition = false, hash = '') {
+  if (!epubBook || !cur) return;
   const chapter = epubBook.chapters[index]; if (!chapter) return;
-  if (!keepPosition) { cur.chapterProgress = 0; scrollTo(0, 0); }
+  const seq = openSeq;
+  if (!keepPosition && !hash) { cur.chapterProgress = 0; scrollTo(0, 0); }
   cur.chapter = index; P.className = 'page rich'; P.style.fontSize = settings.font + 'px';
   openedUnit(index);
   P.innerHTML = `<div class="chapter-kicker">Bab ${index + 1} dari ${epubBook.chapters.length}</div>${chapter.html}`;
@@ -252,9 +293,60 @@ function showEpubChapter(index, keepPosition = false) {
   const prev = document.createElement('button'); prev.className = 'btn'; prev.textContent = '← Bab sebelumnya'; prev.disabled = index === 0; prev.onclick = () => showEpubChapter(index - 1);
   const next = document.createElement('button'); next.className = 'btn'; next.textContent = 'Bab berikutnya →'; next.disabled = index === epubBook.chapters.length - 1; next.onclick = () => showEpubChapter(index + 1);
   nav.append(prev, next); P.append(nav); renderToc();
-  if (keepPosition) requestAnimationFrame(() => { const h = document.documentElement.scrollHeight - innerHeight; scrollTo(0, (cur.chapterProgress || 0) * h); cur.progress = progress() || 0; putBook(cur); });
-  else { cur.progress = progress() || 0; putBook(cur); }
+  if (hash) {
+    requestAnimationFrame(() => {
+      if (seq !== openSeq || !cur || R.hidden) return;
+      const target = findHashTarget(hash);
+      if (target) target.scrollIntoView({ behavior: 'auto', block: 'start' });
+      else scrollTo(0, 0);
+      cur.progress = progress() || 0;
+      putBook({ ...cur });
+    });
+  } else if (keepPosition) {
+    requestAnimationFrame(() => {
+      if (seq !== openSeq || !cur || R.hidden) return;
+      const h = document.documentElement.scrollHeight - innerHeight;
+      scrollTo(0, (cur.chapterProgress || 0) * h);
+      cur.progress = progress() || 0;
+      putBook({ ...cur });
+    });
+  } else {
+    cur.progress = progress() || 0;
+    putBook({ ...cur });
+  }
 }
+function activateInternalLink(link) {
+  if (!link) return false;
+  if (link.hasAttribute('data-epub-chapter')) {
+    const targetChapter = Number(link.getAttribute('data-epub-chapter'));
+    const hash = link.getAttribute('data-epub-hash') || '';
+    if (Number.isInteger(targetChapter)) {
+      if (targetChapter === (cur?.chapter || 0) && hash) {
+        const target = findHashTarget(hash);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        showEpubChapter(targetChapter, false, hash);
+      }
+      return true;
+    }
+  }
+  const href = link.getAttribute('href') || '';
+  if (href.startsWith('#')) {
+    const target = findHashTarget(href.slice(1));
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return true;
+  }
+  return false;
+}
+P.addEventListener('click', e => {
+  const link = e.target.closest?.('a[data-epub-chapter], a[href^="#"]');
+  if (link && activateInternalLink(link)) e.preventDefault();
+});
+P.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const link = e.target.closest?.('a[data-epub-chapter]');
+  if (link && activateInternalLink(link)) e.preventDefault();
+});
 $('#tocbtn').onclick = () => { if (epubBook) { renderToc(); $('#toc-dialog').showModal(); } };
 function progress() {
   if (!cur || R.hidden) return;
@@ -273,14 +365,14 @@ function progress() {
   $('#prog').textContent = `${Math.round(r * 100)}%`;
   return r;
 }
-addEventListener('scroll', () => { if (cur?.type === 'pdf') return; const r = progress(); if (r == null) return;
+addEventListener('scroll', () => { if (!cur || cur.type === 'pdf') return; const r = progress(); if (r == null) return;
   if (cur.type === 'epub') { const h = document.documentElement.scrollHeight - innerHeight; cur.chapterProgress = h > 0 ? Math.min(1, scrollY / h) : 1; }
-  cur.progress = r; cur.lastRead = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => putBook(cur), 400); }, { passive: true });
+  cur.progress = r; cur.lastRead = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => { if (cur) putBook({ ...cur }); }, 400); }, { passive: true });
 function setFont(d) { if (!cur || cur.type === 'pdf') return; settings.font = Math.max(12, Math.min(36, settings.font + d)); saveSet();
   P.style.fontSize = settings.font + 'px'; cur.type === 'epub' ? showEpubChapter(cur.chapter || 0, true) : restore(); }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
 $('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
-function closeReader() { clock.pause(); readerReady = false; clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+function closeReader() { openSeq++; clock.pause(); readerReady = false; clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
   if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; scrollTo(0, 0); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) : closeReader());

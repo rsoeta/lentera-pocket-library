@@ -1,8 +1,8 @@
 import { strToU8, zipSync } from 'fflate';
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { BookFormatError, detectFormat, markdownToHtml, parseDocx, parseEpub, sanitizeHtml } from '../../public/formats.js';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { BookFormatError, detectFormat, markdownToHtml, parseDocx, parseEpub, readableContent, sanitizeHtml } from '../../public/formats.js';
 
 const xml = (name: string, text: string) => [name, strToU8(text)] as const;
 
@@ -89,9 +89,95 @@ describe('Format buku lokal', () => {
     expect((await parseEpub(bytes)).title).toBe('Gutenberg');
   });
 
-  it('membuka pg5000.epub asli dari Gutenberg', async () => {
+  it('membuka pg5000.epub asli dari Gutenberg beserta gambar sampul SVG', async () => {
     const result = await parseEpub(readFileSync('src/test/fixtures/pg5000.epub'));
     expect(result.title).toMatch(/Leonardo/);
     expect(result.chapters.length).toBeGreaterThan(5);
+    expect(result.chapters[0]?.html).toContain('data:image/png;base64,');
+    expect(result.toc).toHaveLength(6);
+  });
+
+  it('membuka pg5000.epub lewat jalur epub.js sesungguhnya tanpa unhandled rejection', async () => {
+    (globalThis as Record<string, unknown>).JSZip = JSZip;
+    new Function('exports', 'module', readFileSync('public/vendor/epub.min.js', 'utf8'))(undefined, undefined);
+    const prevSkip = (globalThis as Record<string, unknown>).LENTERA_SKIP_EPUBJS;
+    (globalThis as Record<string, unknown>).LENTERA_SKIP_EPUBJS = false;
+    const debugSpy = vi.spyOn(console, 'debug');
+    try {
+      const result = await parseEpub(readFileSync('src/test/fixtures/pg5000.epub'));
+      expect(result.title).toMatch(/Leonardo/);
+      expect(result.chapters.length).toBeGreaterThan(5);
+      expect(result.chapters[0]?.html).toContain('data:image/png;base64,');
+      expect(result.toc).toHaveLength(6);
+      expect(debugSpy).toHaveBeenCalledWith('[Lentera EPUB] Dibuka dengan epub.js:', expect.any(String), expect.any(Number), 'bab');
+    } finally {
+      debugSpy.mockRestore();
+      (globalThis as Record<string, unknown>).LENTERA_SKIP_EPUBJS = prevSkip;
+    }
+  });
+
+  it('tetap membuka EPUB bila toc.ncx mengandung BOM dan karakter & tak ter-escape', async () => {
+    const bytes = zipSync(Object.fromEntries([
+      xml('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>'),
+      xml('OEBPS/content.opf', '<package><metadata xmlns:dc="dc"><dc:title>Catatan & Riset</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="ncx"><itemref idref="c1"/></spine></package>'),
+      xml('OEBPS/ch1.xhtml', '<html><body><h1>Bab 1 & 2</h1><p>Isi aman.</p></body></html>'),
+      xml('OEBPS/toc.ncx', '\uFEFF<ncx><navMap><navPoint id="n1"><navLabel><text>Bab 1 & 2</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap></ncx>'),
+    ]));
+    const result = await parseEpub(bytes);
+    expect(result.title).toBe('Catatan & Riset');
+    expect(result.chapters).toHaveLength(1);
+    expect(result.toc[0]?.title).toBe('Bab 1 & 2');
+  });
+
+  it('menolak EPUB ber-DRM tetapi tetap membuka EPUB dengan font obfuscation', async () => {
+    const drmBytes = zipSync(Object.fromEntries([
+      xml('META-INF/encryption.xml', '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><CipherData><CipherReference URI="OEBPS/ch1.xhtml"/></CipherData></EncryptedData></encryption>'),
+      xml('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OEBPS/p.opf"/></rootfiles></container>'),
+      xml('OEBPS/p.opf', '<package><metadata xmlns:dc="dc"><dc:title>DRM Book</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>'),
+      xml('OEBPS/ch1.xhtml', '<html><body><p>Encrypted</p></body></html>'),
+    ]));
+    await expect(parseEpub(drmBytes)).rejects.toThrow(/DRM/);
+
+    const fontObfuscatedBytes = zipSync(Object.fromEntries([
+      xml('META-INF/encryption.xml', '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><CipherData><CipherReference URI="OEBPS/fonts/book.ttf"/></CipherData></EncryptedData></encryption>'),
+      xml('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OEBPS/p.opf"/></rootfiles></container>'),
+      xml('OEBPS/p.opf', '<package><metadata xmlns:dc="dc"><dc:title>Font Obfuscated</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>'),
+      xml('OEBPS/ch1.xhtml', '<html><body><p>Dapat dibaca.</p></body></html>'),
+    ]));
+    const ok = await parseEpub(fontObfuscatedBytes);
+    expect(ok.title).toBe('Font Obfuscated');
+    expect(ok.chapters).toHaveLength(1);
+  });
+
+  it('menangani TOC beda huruf dan menulis ulang tautan internal antar bab tanpa href', async () => {
+    const bytes = zipSync(Object.fromEntries([
+      xml('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OEBPS/p.opf"/></rootfiles></container>'),
+      xml('OEBPS/p.opf', '<package><metadata xmlns:dc="dc"><dc:title>Tautan Internal</dc:title></metadata><manifest><item id="c1" href="Text/Ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="Text/Ch2.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>'),
+      xml('OEBPS/text/ch1.xhtml', '<html><body><p><a href="Ch2.xhtml#catatan">Lihat catatan</a></p></body></html>'),
+      xml('OEBPS/text/ch2.xhtml', '<html><body><p id="catatan">Catatan kaki</p></body></html>'),
+      xml('OEBPS/nav.xhtml', '<html><body><nav epub:type="toc"><ol><li><a href="text/ch1.xhtml">Bab Satu</a></li><li><a href="TEXT/CH2.xhtml#catatan">Bab Dua</a></li></ol></nav></body></html>'),
+    ]));
+    const result = await parseEpub(bytes);
+    expect(result.toc).toEqual([
+      { index: 0, title: 'Bab Satu' },
+      { index: 1, title: 'Bab Dua', hash: 'catatan' },
+    ]);
+    expect(result.chapters[0]?.html).toContain('data-epub-chapter="1"');
+    expect(result.chapters[0]?.html).toContain('data-epub-hash="catatan"');
+    expect(result.chapters[0]?.html).not.toContain('href=');
+  });
+
+  it('readableContent menerima Blob, ArrayBuffer, maupun Uint8Array dan detectFormat aman untuk MIME tak lengkap', async () => {
+    expect(detectFormat({ name: 'readme', type: undefined as unknown as string })).toBeNull();
+    expect(detectFormat({ name: 'buku', type: 'application/epub' })).toBe('epub');
+    const bytes = zipSync(Object.fromEntries([
+      xml('META-INF/container.xml', '<container><rootfiles><rootfile full-path="p.opf"/></rootfiles></container>'),
+      xml('p.opf', '<package><metadata xmlns:dc="dc"><dc:title>Uji Input</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>'),
+      xml('c1.xhtml', '<html><body><p>Halo</p></body></html>'),
+    ]));
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    expect((await readableContent({ type: 'epub' }, bytes)).title).toBe('Uji Input');
+    expect((await readableContent({ type: 'epub' }, ab)).title).toBe('Uji Input');
+    expect((await readableContent({ type: 'epub' }, new Blob([bytes]))).title).toBe('Uji Input');
   });
 });

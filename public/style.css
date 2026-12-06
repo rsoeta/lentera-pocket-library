@@ -105,7 +105,7 @@ input[type=search]:focus{outline:2px solid var(--amber);border-color:transparent
 .rich p{margin:.85em 0}.rich strong{color:var(--ramber);font-weight:700}.rich em{font-style:italic}
 .rich ul,.rich ol{padding-left:1.5em;margin:1em 0}.rich li{margin:.4em 0;padding-left:.2em}
 .rich blockquote{border-left:3px solid var(--ramber);padding-left:1em;margin:1.2em 0;opacity:.85}
-.rich a{color:var(--ramber);text-decoration:underline}.rich hr{border:0;border-top:1px solid var(--rline);margin:2em 0}
+.rich a,.rich a[data-epub-chapter]{color:var(--ramber);text-decoration:underline;cursor:pointer}.rich hr{border:0;border-top:1px solid var(--rline);margin:2em 0}
 .rich img{display:block;max-width:100%;height:auto;margin:1.2em auto;border-radius:8px}
 .rich pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--rline);padding:14px;border-radius:10px;font: .85em/1.6 ui-monospace,monospace}
 .rich code{font-family:ui-monospace,monospace;font-size:.88em}.rich p code{background:var(--rline);padding:2px 5px;border-radius:4px}

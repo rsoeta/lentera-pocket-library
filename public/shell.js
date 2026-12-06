@@ -7,7 +7,7 @@ document.body.innerHTML = `
   <header class="top"><img src="/icon.svg" alt="" class="logo"><div><h1>Lentera</h1><p class="tag">Bacaan yang menyala saat lampu padam.</p></div><span id="net" class="net"></span></header>
   <div id="library-content">
     <h2 id="shelf-heading" class="section-title">Beranda</h2>
-    <div class="tools"><input id="search" type="search" placeholder="Cari judul atau penulis…" aria-label="Cari judul atau penulis"><label class="btn primary">+ Tambah buku<input id="file" type="file" accept=".pdf,.txt,.epub,.docx,.md,.markdown,.html,.htm,application/pdf,application/epub+zip,text/plain,text/markdown,text/html" multiple hidden></label></div>
+    <div class="tools"><input id="search" type="search" placeholder="Cari judul atau penulis…" aria-label="Cari judul atau penulis"><label class="btn primary">+ Tambah buku<input id="file" type="file" accept=".pdf,.txt,.epub,.docx,.md,.markdown,.html,.htm,application/pdf,application/epub+zip,application/epub,text/plain,text/markdown,text/html" multiple hidden></label></div>
     <p class="formats">PDF · TXT · EPUB · DOCX · MD · HTML</p>
     <section id="continue" hidden></section>
     <div id="shelf-filters" class="segments" role="group" aria-label="Filter rak" hidden><button data-filter="all" aria-pressed="true">Semua</button><button data-filter="favorite" aria-pressed="false">Favorit</button><button data-filter="finished" aria-pressed="false">Selesai</button><button data-filter="unfinished" aria-pressed="false">Belum Selesai</button></div>
