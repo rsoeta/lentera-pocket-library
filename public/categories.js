@@ -1,9 +1,12 @@
 export const BOOK_CATEGORIES = [
   'Novel',
+  'Cerpen',
   'Puisi & Agama',
   'Pelajaran',
   'Panduan',
-  'Cerpen',
+  'Pengembangan Diri',
+  'Keuangan',
+  'Parenting & Keluarga',
   'Komik',
   'Biografi',
   'Lainnya',
@@ -12,6 +15,222 @@ export const BOOK_CATEGORIES = [
 export const FILTER_CATEGORIES = ['Semua', ...BOOK_CATEGORIES];
 
 export const CATEGORY_STORAGE_KEY = 'lentera-category-filter';
+export const CATEGORY_MIGRATION_KEY = 'lentera-category-content-v2';
+export const CATEGORY_SAMPLE_MAX_CHARS = 3000;
+
+const CATEGORY_RULES = [
+  {
+    category: 'Pengembangan Diri',
+    keywords: [
+      { term: 'atomic habits', weight: 2 },
+      { term: 'perubahan kecil', weight: 2 },
+      { term: 'pengembangan diri', weight: 2 },
+      { term: 'self improvement', weight: 2 },
+      { term: 'self help', weight: 2 },
+      { term: 'pola pikir', weight: 2 },
+      { term: 'james clear', weight: 2 },
+      { term: 'habit', weight: 1 },
+      { term: 'habits', weight: 1 },
+      { term: 'kebiasaan', weight: 1 },
+      { term: 'disiplin', weight: 1 },
+      { term: 'produktif', weight: 1 },
+      { term: 'produktivitas', weight: 1 },
+      { term: 'motivasi', weight: 1 },
+      { term: 'mindset', weight: 1 },
+      { term: 'self', weight: 1 },
+      { term: 'atomic', weight: 1 },
+    ],
+  },
+  {
+    category: 'Keuangan',
+    keywords: [
+      { term: 'psychology of money', weight: 2.5 },
+      { term: 'morgan housel', weight: 2 },
+      { term: 'keuangan', weight: 1.5 },
+      { term: 'finansial', weight: 1.5 },
+      { term: 'financial', weight: 1.5 },
+      { term: 'investasi', weight: 1.5 },
+      { term: 'money', weight: 1 },
+      { term: 'uang', weight: 1 },
+      { term: 'wealth', weight: 1 },
+      { term: 'kekayaan', weight: 1 },
+      { term: 'kaya', weight: 1 },
+      { term: 'ekonomi', weight: 1 },
+      { term: 'saham', weight: 1 },
+      { term: 'menabung', weight: 1 },
+      { term: 'tabungan', weight: 1 },
+      { term: 'aset', weight: 1 },
+      { term: 'modal', weight: 1 },
+    ],
+  },
+  {
+    category: 'Parenting & Keluarga',
+    keywords: [
+      { term: 'komunikasi suami istri', weight: 2.5 },
+      { term: 'komunikasi suami', weight: 2 },
+      { term: 'suami istri', weight: 2 },
+      { term: 'mendidik anak', weight: 2 },
+      { term: 'rumah tangga', weight: 2 },
+      { term: 'pola asuh', weight: 2 },
+      { term: 'orang tua', weight: 2 },
+      { term: 'parenting', weight: 1.5 },
+      { term: 'keluarga', weight: 1.5 },
+      { term: 'pernikahan', weight: 1.5 },
+      { term: 'pasangan', weight: 1 },
+      { term: 'anak', weight: 1 },
+    ],
+  },
+  {
+    category: 'Cerpen',
+    keywords: [
+      { term: 'cerita pendek', weight: 2 },
+      { term: 'kisah pendek', weight: 2 },
+      { term: 'lentera nenek', weight: 2 },
+      { term: 'short story', weight: 2 },
+      { term: 'short stories', weight: 2 },
+      { term: 'cerpen', weight: 1.5 },
+      { term: 'dongeng', weight: 1 },
+      { term: 'fabel', weight: 1 },
+    ],
+  },
+  {
+    category: 'Panduan',
+    keywords: [
+      { term: 'mati lampu', weight: 2 },
+      { term: 'listrik padam', weight: 2 },
+      { term: 'langkah praktis', weight: 2 },
+      { term: 'tips praktis', weight: 2 },
+      { term: 'how to', weight: 2 },
+      { term: 'panduan', weight: 1.5 },
+      { term: 'tutorial', weight: 1.5 },
+      { term: 'manual', weight: 1 },
+      { term: 'petunjuk', weight: 1 },
+      { term: 'guide', weight: 1 },
+      { term: 'handbook', weight: 1 },
+      { term: 'keselamatan', weight: 1 },
+      { term: 'darurat', weight: 1 },
+    ],
+  },
+  {
+    category: 'Pelajaran',
+    keywords: [
+      { term: 'berpikir komputasional', weight: 2 },
+      { term: 'buku paket', weight: 2 },
+      { term: 'modul ajar', weight: 2 },
+      { term: 'algoritma', weight: 1.5 },
+      { term: 'informatika', weight: 1.5 },
+      { term: 'pelajaran', weight: 1.5 },
+      { term: 'kurikulum', weight: 1.5 },
+      { term: 'pseudocode', weight: 1.5 },
+      { term: 'matematika', weight: 1 },
+      { term: 'fisika', weight: 1 },
+      { term: 'kimia', weight: 1 },
+      { term: 'biologi', weight: 1 },
+      { term: 'sejarah', weight: 1 },
+      { term: 'pemrograman', weight: 1 },
+      { term: 'soal', weight: 1 },
+      { term: 'latihan', weight: 1 },
+      { term: 'kuliah', weight: 1 },
+      { term: 'textbook', weight: 1 },
+      { term: 'bab', weight: 0.4 },
+    ],
+  },
+  {
+    category: 'Puisi & Agama',
+    keywords: [
+      { term: 'agama cinta', weight: 2.5 },
+      { term: 'jalaluddin rumi', weight: 2.5 },
+      { term: 'rumi', weight: 1.5 },
+      { term: 'puisi', weight: 1.5 },
+      { term: 'agama', weight: 1.5 },
+      { term: 'sufi', weight: 1.5 },
+      { term: 'tasawuf', weight: 1.5 },
+      { term: 'sajak', weight: 1 },
+      { term: 'syair', weight: 1 },
+      { term: 'cinta', weight: 1 },
+      { term: 'tuhan', weight: 1 },
+      { term: 'doa', weight: 1 },
+      { term: 'islam', weight: 1 },
+      { term: 'tafsir', weight: 1 },
+      { term: 'hadis', weight: 1 },
+      { term: 'hadits', weight: 1 },
+      { term: 'fiqih', weight: 1 },
+      { term: 'fikih', weight: 1 },
+      { term: 'quran', weight: 1 },
+      { term: 'alquran', weight: 1 },
+      { term: 'zikir', weight: 1 },
+      { term: 'dzikir', weight: 1 },
+      { term: 'spiritual', weight: 1 },
+      { term: 'ibadah', weight: 1 },
+      { term: 'hikmah', weight: 1 },
+    ],
+  },
+  {
+    category: 'Novel',
+    keywords: [
+      { term: 'mesin waktu', weight: 2.5 },
+      { term: 'time machine', weight: 2.5 },
+      { term: 'chapter 1', weight: 2 },
+      { term: 'once upon', weight: 2 },
+      { term: 'ia berkata', weight: 2 },
+      { term: 'dia berkata', weight: 2 },
+      { term: 'laskar pelangi', weight: 2 },
+      { term: 'bumi manusia', weight: 2 },
+      { term: 'negeri 5 menara', weight: 2 },
+      { term: 'novel', weight: 1.5 },
+      { term: 'fiksi', weight: 1 },
+      { term: 'fiction', weight: 1 },
+      { term: 'roman', weight: 1 },
+      { term: 'tokoh', weight: 1 },
+    ],
+  },
+  {
+    category: 'Komik',
+    keywords: [
+      { term: 'graphic novel', weight: 2 },
+      { term: 'komik', weight: 1.5 },
+      { term: 'manga', weight: 1.5 },
+      { term: 'manhwa', weight: 1.5 },
+      { term: 'manhua', weight: 1.5 },
+      { term: 'webtoon', weight: 1.5 },
+      { term: 'comic', weight: 1.5 },
+    ],
+  },
+  {
+    category: 'Biografi',
+    keywords: [
+      { term: 'kisah hidup', weight: 2 },
+      { term: 'riwayat hidup', weight: 2 },
+      { term: 'biografi', weight: 1.5 },
+      { term: 'otobiografi', weight: 1.5 },
+      { term: 'autobiografi', weight: 1.5 },
+      { term: 'memoar', weight: 1.5 },
+      { term: 'memoir', weight: 1.5 },
+    ],
+  },
+];
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function countKeywordHits(cleanText, term) {
+  if (!cleanText || !term) return 0;
+  const rx = new RegExp(`\\b${escapeRegex(term).replace(/\\ /g, '\\s+')}\\b`, 'g');
+  let count = 0;
+  while (rx.exec(cleanText) !== null) count++;
+  return count;
+}
+
+export function cleanCategoryText(raw = '') {
+  return String(raw || '')
+    .replace(/\(\s*\d+\s*\)/g, ' ')
+    .replace(/\[\s*\d+\s*\]/g, ' ')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export function isValidCategory(value) {
   return BOOK_CATEGORIES.includes(value);
@@ -21,37 +240,78 @@ export function normalizeCategory(value) {
   return isValidCategory(value) ? value : 'Lainnya';
 }
 
-export function detectBookCategory({ title = '', displayTitle = '', filename = '', author = '', subject = '' } = {}) {
-  const combined = `${displayTitle} ${title} ${filename} ${author} ${subject}`
-    .toLowerCase()
-    .replace(/[_.:-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+export function classifyBookContent({
+  title = '',
+  displayTitle = '',
+  filename = '',
+  author = '',
+  subject = '',
+  content = '',
+} = {}) {
+  const titleSample = cleanCategoryText(`${displayTitle} ${title} ${filename} ${author} ${subject}`);
+  const contentSample = cleanCategoryText(String(content || '').slice(0, CATEGORY_SAMPLE_MAX_CHARS));
 
-  if (!combined) return 'Lainnya';
+  let bestCategory = 'Lainnya';
+  let bestScore = 0;
+  let bestMatches = [];
+  let bestFromTitle = false;
+  let bestFromContent = false;
 
-  if (/\b(cerpen|cerita\s+pendek|kisah\s+pendek|short\s+stor(y|ies)|dongeng|fabel)\b/i.test(combined) || combined.includes('lentera nenek')) {
-    return 'Cerpen';
+  for (const rule of CATEGORY_RULES) {
+    let score = 0;
+    const matched = [];
+    let hasTitleHit = false;
+    let hasContentHit = false;
+
+    for (const kw of rule.keywords) {
+      const titleHits = countKeywordHits(titleSample, kw.term);
+      const contentHits = countKeywordHits(contentSample, kw.term);
+      if (!titleHits && !contentHits) continue;
+
+      const titlePoints = titleHits > 0 ? 3 * kw.weight : 0;
+      const contentPoints = contentHits > 0 ? Math.min(4, contentHits) * kw.weight : 0;
+      const points = titlePoints + contentPoints;
+      score += points;
+      if (titleHits > 0) hasTitleHit = true;
+      if (contentHits > 0) hasContentHit = true;
+      matched.push({ term: kw.term, points });
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestCategory = rule.category;
+      bestMatches = matched
+        .sort((a, b) => b.points - a.points)
+        .slice(0, 3)
+        .map(item => item.term);
+      bestFromTitle = hasTitleHit;
+      bestFromContent = hasContentHit;
+    }
   }
-  if (/\b(panduan|tutorial|manual|petunjuk|cara|tips|how\s+to|guide|handbook|mati\s+lampu|darurat)\b/i.test(combined)) {
-    return 'Panduan';
+
+  if (bestScore <= 0 || bestCategory === 'Lainnya') {
+    return {
+      category: 'Lainnya',
+      score: 0,
+      matchedKeywords: [],
+      reason: 'Belum ada kata kunci kategori yang cocok sehingga masuk ke Lainnya.',
+    };
   }
-  if (/\b(informatika|algoritma|pelajaran|matematika|fisika|kimia|biologi|sejarah|ekonomi|sosiologi|geografi|pemrograman|komputasional|buku\s+paket|kurikulum|modul\s+ajar|materi|kuliah|textbook|belajar)\b/i.test(combined)) {
-    return 'Pelajaran';
-  }
-  if (/\b(rumi|jalaluddin|puisi|sajak|syair|agama|islam|tafsir|hadis|hadits|fiqih|fikih|tasawuf|sufi|quran|alquran|al\s+quran|doa|zikir|dzikir|spiritual|religi|ibadah|hikmah|cinta)\b/i.test(combined)) {
-    return 'Puisi & Agama';
-  }
-  if (/\b(komik|manga|manhwa|manhua|webtoon|comic|graphic\s+novel)\b/i.test(combined)) {
-    return 'Komik';
-  }
-  if (/\b(biografi|otobiografi|autobiografi|memoar|memoir|kisah\s+hidup|riwayat\s+hidup)\b/i.test(combined)) {
-    return 'Biografi';
-  }
-  if (/\b(novel|fiksi|fiction|roman|cerita|mesin\s+waktu|time\s+machine|laskar\s+pelangi|bumi\s+manusia|negeri\s+5\s+menara)\b/i.test(combined)) {
-    return 'Novel';
-  }
-  return 'Lainnya';
+
+  const sourceDesc = bestFromTitle && bestFromContent
+    ? 'judul dan isi'
+    : bestFromContent ? 'isi' : 'judul';
+
+  return {
+    category: bestCategory,
+    score: Number(bestScore.toFixed(2)),
+    matchedKeywords: bestMatches,
+    reason: `Teridentifikasi sebagai ${bestCategory} karena ${sourceDesc} mengandung kata ${bestMatches.join(', ')}.`,
+  };
+}
+
+export function detectBookCategory(input = {}) {
+  return classifyBookContent(input).category;
 }
 
 export function getBookCategory(book) {

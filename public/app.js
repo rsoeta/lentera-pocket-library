@@ -9,6 +9,9 @@ import { createInstallController } from './pwa-install.js';
 import { getDisplayTitle, getEditableTitle, resolvePresetDisplayTitle } from './book-title.js';
 import {
   BOOK_CATEGORIES,
+  CATEGORY_MIGRATION_KEY,
+  CATEGORY_SAMPLE_MAX_CHARS,
+  classifyBookContent,
   countBooksByCategory,
   detectBookCategory,
   FILTER_CATEGORIES,
@@ -387,7 +390,10 @@ function openCategoryDialog(book) {
   const cancelBtn = $('#category-cancel');
   if (!dlg || !optionsEl || !form) return;
 
-  if ($('#category-book-title')) $('#category-book-title').textContent = getDisplayTitle(book);
+  if ($('#category-book-title')) {
+    const titleText = getDisplayTitle(book);
+    $('#category-book-title').textContent = book.categoryReason ? `${titleText} · ${book.categoryReason}` : titleText;
+  }
   let chosen = getBookCategory(book);
 
   const renderOptions = () => {
@@ -411,7 +417,12 @@ function openCategoryDialog(book) {
 
   form.onsubmit = async e => {
     e.preventDefault();
-    const updated = { ...book, category: chosen };
+    const updated = {
+      ...book,
+      category: chosen,
+      categoryManual: true,
+      categoryReason: `Dipilih manual sebagai ${chosen}.`,
+    };
     await putBook(updated);
     books = books.map(item => (item.id === book.id ? updated : item));
     if (cur?.id === book.id) cur.category = chosen;
@@ -569,6 +580,46 @@ $('#search').oninput = () => {
   smoothScroll.resize();
 };
 
+async function extractBookSampleText(book, fileData) {
+  if (!fileData) return '';
+  try {
+    if (book.type === 'txt') {
+      return String(fileData || '').slice(0, CATEGORY_SAMPLE_MAX_CHARS);
+    }
+    if (book.type === 'pdf') {
+      const lib = await loadPdf();
+      const rawBuf = typeof fileData.arrayBuffer === 'function' ? await fileData.arrayBuffer() : fileData;
+      const doc = await lib.getDocument({ data: rawBuf }).promise;
+      try {
+        let out = '';
+        const limit = Math.min(3, doc.numPages || 1);
+        for (let pNum = 1; pNum <= limit && out.length < CATEGORY_SAMPLE_MAX_CHARS; pNum++) {
+          const page = await doc.getPage(pNum);
+          const tc = await page.getTextContent();
+          const pageText = (tc.items || []).map(item => item.str || '').join(' ');
+          out += (out ? ' ' : '') + pageText;
+        }
+        return out.slice(0, CATEGORY_SAMPLE_MAX_CHARS);
+      } finally {
+        doc.destroy();
+      }
+    }
+    const content = await readableContent(book, fileData);
+    if (content?.chapters?.length) {
+      let out = '';
+      for (const ch of content.chapters) {
+        if (out.length >= CATEGORY_SAMPLE_MAX_CHARS) break;
+        const plain = String(ch?.html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (plain) out += (out ? ' ' : '') + plain;
+      }
+      return out.slice(0, CATEGORY_SAMPLE_MAX_CHARS);
+    }
+    const htmlPlain = String(content?.html || content?.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return htmlPlain.slice(0, CATEGORY_SAMPLE_MAX_CHARS);
+  } catch {
+    return '';
+  }
+}
 $('#file').onchange = async e => {
   const files = [...e.target.files]; e.target.value = '';
   let added = 0; const errors = [];
@@ -577,7 +628,27 @@ $('#file').onchange = async e => {
     const id = crypto.randomUUID?.() || String(Date.now() + Math.random());
     try {
       const imported = await importBook(f);
-      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: computeByteSize(imported.data, f.size), added: Date.now() + i, progress: 0, coverVersion: COVER_VERSION, coverPalette: hashTitle(imported.title), category: detectBookCategory({ title: imported.title, filename: f.name, author: imported.author }) };
+      const sampleText = await extractBookSampleText({ id, title: imported.title, type: imported.type }, imported.data);
+      const cls = classifyBookContent({
+        title: imported.title,
+        filename: f.name,
+        author: imported.author,
+        content: sampleText,
+      });
+      const book = {
+        id,
+        title: imported.title,
+        author: imported.author || '',
+        type: imported.type,
+        size: computeByteSize(imported.data, f.size),
+        added: Date.now() + i,
+        progress: 0,
+        coverVersion: COVER_VERSION,
+        coverPalette: hashTitle(imported.title),
+        category: cls.category,
+        categoryReason: cls.reason,
+        categoryManual: false,
+      };
       if (imported.cover) book.cover = imported.cover;
       if (imported.type === 'pdf') book.cover = await pdfCover(imported.data).catch(() => null);
       await tx('files', 'readwrite', s => s.put(imported.data, id));
@@ -1175,8 +1246,55 @@ async function seed() {
   const { default: list } = await import('/seed.js');
   for (const [i, b] of list.entries()) { const id = 'contoh-' + i;
     await tx('files', 'readwrite', s => s.put(b.text, id));
-    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title), category: detectBookCategory({ title: b.title }) }); }
+    const cls = classifyBookContent({ title: b.title, content: b.text });
+    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title), category: cls.category, categoryReason: cls.reason, categoryManual: false }); }
   localStorage.setItem('lentera-seeded', '1');
+}
+async function migrateBookCategoriesInBackground() {
+  let alreadyMigrated = false;
+  try { alreadyMigrated = localStorage.getItem(CATEGORY_MIGRATION_KEY) === '1'; } catch {}
+  const list = await allBooks();
+  const candidates = list.filter(b => (
+    b?.categoryManual !== true
+    && (!alreadyMigrated || !isValidCategory(b?.category) || b?.category === 'Lainnya' || !b?.categoryReason)
+  ));
+  if (!candidates.length) {
+    try { localStorage.setItem(CATEGORY_MIGRATION_KEY, '1'); } catch {}
+    return;
+  }
+
+  showNotice('Merapikan kategori buku...');
+  let changedAny = false;
+  for (const book of candidates) {
+    try {
+      const fileData = await getFile(book.id);
+      const sampleText = await extractBookSampleText(book, fileData);
+      const cls = classifyBookContent({
+        title: book.title,
+        displayTitle: book.displayTitle,
+        author: book.author,
+        content: sampleText,
+      });
+      if (book.category !== cls.category || book.categoryReason !== cls.reason) {
+        const updated = {
+          ...book,
+          category: cls.category,
+          categoryReason: cls.reason,
+          categoryManual: false,
+        };
+        await putBook(updated);
+        books = books.map(item => (item.id === book.id ? updated : item));
+        changedAny = true;
+      }
+    } catch {}
+  }
+
+  try { localStorage.setItem(CATEGORY_MIGRATION_KEY, '1'); } catch {}
+  if (changedAny) {
+    renderGridFromCache({ animateGrid: true });
+    smoothScroll.resize();
+  }
+  showNotice('Merapikan kategori selesai.');
 }
 async function initialize() {
   let saved = await tx('settings', 'readonly', s => s.get('reader'));
@@ -1218,7 +1336,7 @@ async function initialize() {
         changed = true;
       }
     }
-    if (!isValidCategory(updated.category)) {
+    if (!updated.categoryManual && !isValidCategory(updated.category)) {
       updated.category = detectBookCategory({
         title: updated.title,
         displayTitle: updated.displayTitle,
@@ -1229,5 +1347,6 @@ async function initialize() {
     if (changed || isFinished(updated)) await putBook(updated);
   }
   await render();
+  void migrateBookCategoriesInBackground();
 }
 initialize().catch(error => showNotice(`Lentera tidak dapat memuat penyimpanan: ${error.message}`, true));
