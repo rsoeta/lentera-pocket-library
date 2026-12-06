@@ -5,3 +5,6 @@
 - [x] Rapikan reader untuk heading, daftar, bold, dan mode malam; tambahkan penanganan kegagalan baca.
 - [x] Tambahkan shell parser ke cache offline dan naikkan versi cache.
 - [x] Jalankan tes format dan uji alur upload/baca di pratinjau.
+- [x] Ubah PDF menjadi pembaca per halaman dengan navigasi besar, zoom cubit, dan mode malam.
+- [x] Simpan halaman PDF terakhir di IndexedDB dan perbarui cache offline.
+- [x] Uji navigasi, zoom, halaman terakhir, dan buka ulang PDF tanpa jaringan dari berkas aplikasi siap terbit.

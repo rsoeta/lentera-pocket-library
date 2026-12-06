@@ -49,11 +49,22 @@ input[type=search]:focus{outline:2px solid var(--amber);border-color:transparent
 .icon:active{background:var(--rline)}
 .page{max-width:680px;margin:0 auto;padding:20px 20px 80px;color:var(--rtext);font-family:Georgia,"Times New Roman",serif;line-height:1.75;white-space:pre-wrap;word-wrap:break-word}
 .page.rich{white-space:normal}
-.page.pdf{white-space:normal;padding:12px 0 80px;max-width:none;display:flex;flex-direction:column;align-items:center;gap:10px}
-.page canvas{max-width:100%;background:#fff;box-shadow:0 2px 12px #0006}
-#reader.night .page canvas{filter:invert(1) sepia(1) saturate(2) hue-rotate(-15deg) brightness(.7)}
-#reader:not(.light) .page.pdf canvas{filter:invert(.92) sepia(.5) hue-rotate(-10deg)}
-#reader.night .page.pdf canvas{filter:invert(1) sepia(1) saturate(3) hue-rotate(-20deg) brightness(.55)}
+#reader.pdf-reading{height:100dvh;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+#reader.pdf-reading[hidden]{display:none}
+.pdf-reading .rbar{flex-shrink:0;position:relative}
+.page.pdf{position:relative;white-space:normal;padding:0;max-width:none;margin:0;flex:1;min-height:0;display:flex;flex-direction:column;width:100%}
+.pdf-viewport{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+.pdf-viewport canvas{display:block;max-width:none;background:var(--pdf-paper);box-shadow:var(--pdf-shadow)}
+#reader{--pdf-paper:#fff;--pdf-shadow:0 2px 12px #0006}
+#reader.night .pdf-viewport canvas{filter:invert(1);box-shadow:none}
+.pdf-reading .icon{font:600 1.25rem system-ui,sans-serif}
+.pdf-loading{position:absolute;top:35%;left:0;right:0;text-align:center;color:var(--ramber);font:1rem system-ui,sans-serif;pointer-events:none}
+.pdf-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:var(--rbg);border-top:1px solid var(--rline);flex-shrink:0}
+.pdf-turn{min-width:64px;min-height:56px;font:700 1.6rem system-ui,sans-serif;background:var(--rline);color:var(--ramber);border-color:var(--rline);border-radius:8px}
+.pdf-zoom-tools{display:flex;align-items:center;gap:2px;min-width:0}
+.pdf-zoom-tools output{width:48px;text-align:center;color:var(--ramber);font:.75rem system-ui,sans-serif}
+.pdf-reading .rfoot{position:static;flex-shrink:0;opacity:1}
+@media(max-width:360px){.pdf-toolbar{padding:8px;gap:4px}.pdf-turn{min-width:52px;padding:8px}.pdf-zoom-tools .icon{min-width:32px}}
 .rich h1,.rich h2,.rich h3,.rich h4,.rich h5,.rich h6{color:var(--ramber);line-height:1.25;margin:1.5em 0 .55em;font-family:Georgia,serif}
 .rich h1{font-size:1.65em}.rich h2{font-size:1.4em}.rich h3{font-size:1.2em}
 .rich h1:first-child,.rich h2:first-child{margin-top:.3em}

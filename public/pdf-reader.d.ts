@@ -1,0 +1,2 @@
+export function savedPdfPage(book: { pdfPage?: number; progress?: number }, total: number): number;
+export function rememberPdfPage<T extends { pdfPage?: number; progress?: number }>(book: T, page: number, total: number): T & { pdfPage: number; progress: number; lastRead: number };

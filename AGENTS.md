@@ -33,3 +33,4 @@ use the editor.
 - The app is vanilla HTML/CSS/JS in public/ (index.html, app.js, style.css, manifest.json, sw.js); the React "/" route only redirects to /index.html. Why: user required vanilla files.
 - Format parsing lives in public/formats.js; PDF uses pdf.js, EPUB uses vendored epub.js with JSZip fallback (user required these libs), DOCX uses fflate, all from public/vendor so every reader works offline. Bump CACHE in sw.js when shell files change.
 - sw.js registration is skipped in Lovable preview/iframe hosts to avoid stale previews.
+- PDF reading uses public/pdf-reader.js with a single pdf.js canvas and vendored Panzoom; persist exact page numbers on successful renders in IndexedDB so zoom and resizing never change reading position.

@@ -1,4 +1,5 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
+import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -105,17 +106,20 @@ async function pdfCover(blob) {
 }
 
 // ---------- Reader ----------
-let cur = null, pdfDoc = null, epubBook = null, saveT;
+let cur = null, pdfReader = null, epubBook = null, saveT;
 const R = $('#reader'), P = $('#page');
 function applyTheme() { R.classList.toggle('night', settings.theme === 'night'); R.classList.toggle('light', settings.theme === 'light');
   document.querySelector('meta[name=theme-color]').content = settings.theme === 'night' ? '#000000' : settings.theme === 'light' ? '#f6ecd8' : '#0b0906'; }
 async function openBook(id, push = true) {
   try {
+    clearTimeout(saveT); pdfReader?.destroy(); pdfReader = null; epubBook = null;
     cur = books.find(b => b.id === id) || (await allBooks()).find(b => b.id === id); if (!cur) throw new BookFormatError('Buku tidak ditemukan di rak.');
     if (push) history.pushState({ book: id }, '', '#baca');
     $('#library').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
     $('#tocbtn').hidden = cur.type !== 'epub'; $('#prog').textContent = ''; applyTheme();
+    R.classList.toggle('pdf-reading', cur.type === 'pdf');
+    $('#fminus').hidden = $('#fplus').hidden = cur.type === 'pdf';
     P.style.fontSize = settings.font + 'px';
     P.className = 'page' + (cur.type === 'pdf' ? ' pdf' : cur.type === 'txt' ? '' : ' rich'); P.textContent = 'Memuat…';
     const data = await getFile(id);
@@ -132,6 +136,7 @@ async function openBook(id, push = true) {
   } catch (error) { showReaderError(error); }
 }
 function showReaderError(error) {
+  pdfReader?.destroy(); pdfReader = null; R.classList.remove('pdf-reading');
   R.hidden = false; $('#library').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
   P.className = 'page rich'; P.replaceChildren();
   const box = document.createElement('section'); box.className = 'reader-error';
@@ -143,26 +148,15 @@ function showReaderError(error) {
 }
 function restore() { requestAnimationFrame(() => { const h = document.documentElement.scrollHeight - innerHeight; scrollTo(0, (cur.progress || 0) * h); progress(); }); }
 async function renderPdf(blob) {
-  const lib = await loadPdf(); pdfDoc?.destroy(); epubBook = null;
-  pdfDoc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
-  await layoutPdf(); restore();
-}
-let io;
-async function layoutPdf() {
-  const ratio = cur.progress || 0; io?.disconnect(); P.replaceChildren();
-  const first = await pdfDoc.getPage(1); const v1 = first.getViewport({ scale: 1 });
-  const w = Math.min(innerWidth, 900) * (settings.font / 19); const scale = w / v1.width;
-  io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && !e.target.dataset.done) { e.target.dataset.done = 1; drawPage(e.target); } }), { rootMargin: '800px 0px' });
-  for (let n = 1; n <= pdfDoc.numPages; n++) {
-    const c = document.createElement('canvas'); c.dataset.n = n; c.dataset.s = scale;
-    c.style.width = w + 'px'; c.style.height = v1.height * scale + 'px'; P.append(c); io.observe(c);
-  }
-  cur.progress = ratio;
-}
-async function drawPage(c) {
-  const p = await pdfDoc.getPage(+c.dataset.n); const dpr = Math.min(devicePixelRatio || 1, 2);
-  const vp = p.getViewport({ scale: +c.dataset.s * dpr }); c.width = vp.width; c.height = vp.height; c.style.height = vp.height / dpr + 'px';
-  p.render({ canvasContext: c.getContext('2d'), viewport: vp });
+  const book = cur; const lib = await loadPdf();
+  const doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
+  if (cur !== book || R.hidden) { doc.destroy(); return; }
+  scrollTo(0, 0);
+  pdfReader = createPdfReader(P, doc, book, (page, total) => {
+    if (cur?.id !== book.id) return;
+    cur = rememberPdfPage(cur, page, total); putBook({ ...cur }); progress();
+  }, showReaderError);
+  await pdfReader.show(pdfReader.page);
 }
 function renderToc() {
   $('#toc-title').textContent = cur.title;
@@ -190,6 +184,10 @@ function showEpubChapter(index, keepPosition = false) {
 $('#tocbtn').onclick = () => { if (epubBook) { renderToc(); $('#toc-dialog').showModal(); } };
 function progress() {
   if (!cur || R.hidden) return;
+  if (cur.type === 'pdf') {
+    if (pdfReader) $('#prog').textContent = `Hal. ${pdfReader.page} / ${pdfReader.total} · ${Math.round((cur.progress || 0) * 100)}%`;
+    return cur.progress || 0;
+  }
   const h = document.documentElement.scrollHeight - innerHeight;
   const within = h > 0 ? Math.min(1, scrollY / h) : cur.type === 'epub' ? 1 : 0;
   if (cur.type === 'epub' && epubBook) {
@@ -198,17 +196,17 @@ function progress() {
     return r;
   }
   const r = h > 0 ? within : 0;
-  $('#prog').textContent = cur.type === 'pdf' && pdfDoc ? `Hal. ${Math.min(pdfDoc.numPages, Math.floor(r * pdfDoc.numPages) + 1)} / ${pdfDoc.numPages} · ${Math.round(r * 100)}%` : `${Math.round(r * 100)}%`;
+  $('#prog').textContent = `${Math.round(r * 100)}%`;
   return r;
 }
-addEventListener('scroll', () => { const r = progress(); if (r == null) return;
+addEventListener('scroll', () => { if (cur?.type === 'pdf') return; const r = progress(); if (r == null) return;
   if (cur.type === 'epub') { const h = document.documentElement.scrollHeight - innerHeight; cur.chapterProgress = h > 0 ? Math.min(1, scrollY / h) : 1; }
   cur.progress = r; cur.lastRead = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => putBook(cur), 400); }, { passive: true });
-function setFont(d) { if (!cur) return; settings.font = Math.max(12, Math.min(36, settings.font + d)); saveSet();
-  if (cur.type === 'txt' || !['pdf'].includes(cur.type)) { P.style.fontSize = settings.font + 'px'; cur.type === 'epub' ? showEpubChapter(cur.chapter || 0, true) : restore(); } else layoutPdf().then(restore); }
+function setFont(d) { if (!cur || cur.type === 'pdf') return; settings.font = Math.max(12, Math.min(36, settings.font + d)); saveSet();
+  P.style.fontSize = settings.font + 'px'; cur.type === 'epub' ? showEpubChapter(cur.chapter || 0, true) : restore(); }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
 $('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
-function closeReader() { if (cur) { cur.lastRead = Date.now(); putBook(cur); } io?.disconnect(); pdfDoc?.destroy(); pdfDoc = null; epubBook = null; cur = null;
+function closeReader() { clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
   if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; scrollTo(0, 0); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) : closeReader());
