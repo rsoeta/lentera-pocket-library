@@ -43,6 +43,19 @@ import {
   shouldSendDailyReminder,
   summarizeDailyGoal,
 } from './daily-goal.js';
+import {
+  captureReadingAnchor,
+  computeEffectiveFontSize,
+  isMobileLandscape,
+  normalizeColumnMode,
+  normalizePdfFitMode,
+  readSavedColumnMode,
+  readSavedPdfFitMode,
+  restoreReadingAnchor,
+  saveColumnMode,
+  savePdfFitMode,
+  watchMobileLandscape,
+} from './landscape-reader.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -67,7 +80,14 @@ const putBook = b => {
 const getFile = id => tx('files', 'readonly', s => s.get(id));
 const getCachedTranslation = key => tx('translations', 'readonly', s => s.get(key)).catch(() => undefined);
 const putCachedTranslation = (key, val) => tx('translations', 'readwrite', s => s.put(val, key)).catch(() => undefined);
-const settings = { font: 19, translateTarget: 'id', autoTranslate: false };
+const settings = {
+  font: 19,
+  translateTarget: 'id',
+  autoTranslate: false,
+  landscapeColumns: readSavedColumnMode(),
+  pdfFitLandscape: readSavedPdfFitMode(true),
+  pdfFitPortrait: readSavedPdfFitMode(false),
+};
 const saveSet = () => tx('settings', 'readwrite', s => s.put({ ...settings }, 'reader'));
 let dailyGoal = { ...DEFAULT_DAILY_GOAL };
 let cachedReadingStats = [];
@@ -1018,7 +1038,127 @@ async function pdfCover(blob) {
 let cur = null, curPdfDoc = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
 let detectedLang = { code: 'ID', sourceLang: 'id', isIndonesian: true };
 let translationActive = false, translateJobSeq = 0, translateObserver = null;
+let isLandscapeMode = isMobileLandscape();
 const R = $('#reader'), P = $('#page');
+function getEffectiveFont() {
+  return computeEffectiveFontSize(settings.font, isLandscapeMode);
+}
+function syncReaderModeControls() {
+  document.documentElement.classList.toggle('is-landscape', isLandscapeMode);
+  R.classList.toggle('is-landscape', isLandscapeMode);
+  document.body.classList.toggle('reader-open', !R.hidden);
+  const colToggle = $('#col-mode-toggle');
+  const fitToggle = $('#pdf-fit-toggle');
+  const zonePrev = $('#reader-zone-prev');
+  const zoneNext = $('#reader-zone-next');
+
+  if (R.hidden || !cur) {
+    if (colToggle) colToggle.hidden = true;
+    if (fitToggle) fitToggle.hidden = true;
+    if (zonePrev) zonePrev.hidden = true;
+    if (zoneNext) zoneNext.hidden = true;
+    return;
+  }
+
+  if (cur.type === 'pdf') {
+    if (colToggle) colToggle.hidden = true;
+    if (zonePrev) zonePrev.hidden = true;
+    if (zoneNext) zoneNext.hidden = true;
+    if (fitToggle) {
+      fitToggle.hidden = false;
+      const activeFit = isLandscapeMode ? settings.pdfFitLandscape : settings.pdfFitPortrait;
+      fitToggle.querySelectorAll('[data-pdf-fit]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.pdfFit === activeFit));
+      });
+    }
+    const sheet = $('#pdf-translate-sheet');
+    if (sheet) {
+      sheet.style.fontSize = `${getEffectiveFont()}px`;
+      const useTwoCols = isLandscapeMode && settings.landscapeColumns === '2';
+      sheet.classList.toggle('cols-2', useTwoCols);
+      sheet.classList.toggle('cols-1', isLandscapeMode && !useTwoCols);
+    }
+    return;
+  }
+
+  if (fitToggle) fitToggle.hidden = true;
+  if (colToggle) {
+    colToggle.hidden = !isLandscapeMode;
+    colToggle.querySelectorAll('[data-col-mode]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.colMode === settings.landscapeColumns));
+    });
+  }
+  const showEpubZones = Boolean(isLandscapeMode && cur.type === 'epub' && epubBook);
+  if (zonePrev) {
+    zonePrev.hidden = !showEpubZones;
+    zonePrev.disabled = !showEpubZones || (cur.chapter || 0) <= 0;
+  }
+  if (zoneNext) {
+    zoneNext.hidden = !showEpubZones;
+    zoneNext.disabled = !showEpubZones || (cur.chapter || 0) >= (epubBook?.chapters?.length || 1) - 1;
+  }
+}
+function applyReaderLayout({ preservePosition = false, rebuildPdf = false } = {}) {
+  syncReaderModeControls();
+  if (R.hidden || !cur) return;
+
+  if (cur.type === 'pdf') {
+    if (rebuildPdf && pdfReader) {
+      const activeFit = isLandscapeMode ? settings.pdfFitLandscape : settings.pdfFitPortrait;
+      void pdfReader.refreshLayout({ isLandscape: isLandscapeMode, fitMode: activeFit });
+    }
+    return;
+  }
+
+  const headerOffset = isLandscapeMode ? 52 : 64;
+  const anchor = preservePosition ? captureReadingAnchor(P, headerOffset) : null;
+  P.style.fontSize = `${getEffectiveFont()}px`;
+  const isCover = P.classList.contains('cover-page');
+  const useTwoCols = Boolean(isLandscapeMode && settings.landscapeColumns === '2' && !isCover);
+  const useOneCol = Boolean(isLandscapeMode && settings.landscapeColumns === '1' && !isCover);
+  P.classList.toggle('cols-2', useTwoCols);
+  P.classList.toggle('cols-1', useOneCol);
+
+  if (preservePosition && anchor) {
+    requestAnimationFrame(() => {
+      if (!cur || R.hidden || cur.type === 'pdf') return;
+      readerChrome.suppressScroll(400);
+      smoothScroll.resize();
+      restoreReadingAnchor(P, anchor, { scrollInstant: smoothScroll.scrollInstant, headerOffset });
+      cur.progress = progress() ?? cur.progress ?? 0;
+    });
+  }
+}
+watchMobileLandscape(next => {
+  isLandscapeMode = next;
+  applyReaderLayout({ preservePosition: true, rebuildPdf: true });
+});
+syncReaderModeControls();
+document.querySelectorAll('#col-mode-toggle button[data-col-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    settings.landscapeColumns = saveColumnMode(btn.dataset.colMode);
+    void saveSet();
+    applyReaderLayout({ preservePosition: true });
+  });
+});
+document.querySelectorAll('#pdf-fit-toggle button[data-pdf-fit]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const mode = savePdfFitMode(isLandscapeMode, btn.dataset.pdfFit);
+    if (isLandscapeMode) settings.pdfFitLandscape = mode;
+    else settings.pdfFitPortrait = mode;
+    void saveSet();
+    syncReaderModeControls();
+    void pdfReader?.setFitMode(mode);
+  });
+});
+$('#reader-zone-prev')?.addEventListener('click', () => {
+  if (!cur || cur.type !== 'epub' || !epubBook || (cur.chapter || 0) <= 0) return;
+  showEpubChapter((cur.chapter || 0) - 1, false, '', -1);
+});
+$('#reader-zone-next')?.addEventListener('click', () => {
+  if (!cur || cur.type !== 'epub' || !epubBook || (cur.chapter || 0) >= epubBook.chapters.length - 1) return;
+  showEpubChapter((cur.chapter || 0) + 1, false, '', 1);
+});
 const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
 const MOON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
 const themeCtrl = createThemeController({ onChange: () => syncThemeUi() });
@@ -1196,7 +1336,10 @@ async function startPdfPageTranslation(jobSeq) {
     else merged.push(seg);
   }
   const finalParas = merged.length ? merged : ['Halaman ini tidak memiliki teks yang dapat diterjemahkan (kemungkinan berupa gambar/scan).'];
-  sheet.style.fontSize = `${settings.font}px`;
+  sheet.style.fontSize = `${getEffectiveFont()}px`;
+  const useTwoCols = isLandscapeMode && settings.landscapeColumns === '2';
+  sheet.classList.toggle('cols-2', useTwoCols);
+  sheet.classList.toggle('cols-1', isLandscapeMode && !useTwoCols);
   sheet.replaceChildren(...finalParas.map(txt => {
     const p = document.createElement('p');
     p.textContent = txt;
@@ -1303,8 +1446,9 @@ async function openBook(id, push = true) {
     $('#tocbtn').hidden = cur.type !== 'epub'; $('#prog').textContent = ''; applyTheme();
     R.classList.toggle('pdf-reading', cur.type === 'pdf');
     $('#fminus').hidden = $('#fplus').hidden = cur.type === 'pdf';
-    P.style.fontSize = settings.font + 'px';
+    P.style.fontSize = getEffectiveFont() + 'px';
     P.className = 'page' + (cur.type === 'pdf' ? ' pdf' : cur.type === 'txt' ? '' : ' rich'); P.textContent = 'Memuat…';
+    applyReaderLayout({ preservePosition: false });
     const data = await getFile(id);
     if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
     if (data == null) throw new BookFormatError('Isi buku tidak ditemukan di penyimpanan perangkat. Tambahkan ulang berkasnya.');
@@ -1343,6 +1487,7 @@ function showReaderError(error) {
   clock.pause(); readerReady = false; void wakeLockCtrl.release();
   pdfReader?.destroy(); pdfReader = null; R.classList.remove('pdf-reading');
   R.hidden = false; $('#library').hidden = true; $('#bottom-nav').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
+  syncReaderModeControls();
   readerChrome.hold();
   P.className = 'page rich'; P.replaceChildren();
   const box = document.createElement('section'); box.className = 'reader-error';
@@ -1376,8 +1521,16 @@ async function renderPdf(blob) {
     restoreOriginalText();
     cur = rememberPdfPage(cur, page, total); openedUnit(page); putBook({ ...cur }); progress();
     void detectPdfPageLanguage(doc, page);
-  }, showReaderError, () => readerChrome.toggle());
+  }, showReaderError, () => readerChrome.toggle(), {
+    isLandscape: () => isLandscapeMode,
+    fitMode: isLandscapeMode ? settings.pdfFitLandscape : settings.pdfFitPortrait,
+    onLayoutChange: () => {
+      syncReaderModeControls();
+      progress();
+    },
+  });
   await pdfReader.show(pdfReader.page);
+  applyReaderLayout({ preservePosition: false });
   void detectPdfPageLanguage(doc, pdfReader.page);
 }
 function findHashTarget(hash) {
@@ -1405,7 +1558,7 @@ function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dr
   restoreOriginalText();
   const playPaperTurn = turnDir ? startEpubPaperTurn(R, P, turnDir, { startX: dragX }) : null;
   if (!keepPosition && !hash) { cur.chapterProgress = 0; readerChrome.suppressScroll(); smoothScroll.scrollInstant(0); }
-  cur.chapter = index; P.className = 'page rich'; P.style.fontSize = settings.font + 'px';
+  cur.chapter = index; P.className = 'page rich'; P.style.fontSize = getEffectiveFont() + 'px';
   openedUnit(index);
   P.innerHTML = `<div class="chapter-kicker">Bab ${index + 1} dari ${epubBook.chapters.length}</div>${chapter.html}`;
   const nav = document.createElement('nav'); nav.className = 'chapter-nav'; nav.setAttribute('aria-label', 'Pindah bab');
@@ -1417,6 +1570,7 @@ function showEpubChapter(index, keepPosition = false, hash = '', turnDir = 0, dr
     .filter(n => n.nodeType !== 1 || (!n.classList?.contains('chapter-kicker') && !n.classList?.contains('chapter-nav')))
     .map(n => n.textContent || '').join('').trim();
   P.classList.toggle('cover-page', hasImg && bodyText.length <= 20);
+  applyReaderLayout({ preservePosition: false });
   renderToc(); smoothScroll.resize();
   updateDetectedLanguage(bodyText);
   if (settings.autoTranslate && !detectedLang.isIndonesian) void startPageTranslation();
@@ -1502,7 +1656,11 @@ $('#toc-dialog').addEventListener('close', () => { if (!R.hidden) readerChrome.s
 function progress() {
   if (!cur || R.hidden) return;
   if (cur.type === 'pdf') {
-    if (pdfReader) $('#prog').textContent = `Hal. ${pdfReader.page} / ${pdfReader.total} · ${Math.round((cur.progress || 0) * 100)}%`;
+    if (pdfReader) {
+      const disp = pdfReader.displayPages || [pdfReader.page];
+      const pageStr = pdfReader.twoPage && disp.length === 2 ? `${disp[0]}–${disp[1]}` : `${pdfReader.page}`;
+      $('#prog').textContent = `Hal. ${pageStr} / ${pdfReader.total} · ${Math.round((cur.progress || 0) * 100)}%`;
+    }
     return cur.progress || 0;
   }
   const h = document.documentElement.scrollHeight - innerHeight;
@@ -1530,8 +1688,8 @@ function setFont(d) {
   settings.font = Math.max(12, Math.min(36, settings.font + d));
   saveSet();
   readerChrome.suppressScroll(350);
-  P.style.fontSize = settings.font + 'px';
-  if ($('#pdf-translate-sheet')) $('#pdf-translate-sheet').style.fontSize = `${settings.font}px`;
+  P.style.fontSize = getEffectiveFont() + 'px';
+  if ($('#pdf-translate-sheet')) $('#pdf-translate-sheet').style.fontSize = `${getEffectiveFont()}px`;
   smoothScroll.resize();
   const maxAfter = Math.max(0, document.documentElement.scrollHeight - innerHeight);
   smoothScroll.scrollInstant(ratio * maxAfter);
@@ -1542,9 +1700,9 @@ $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2)
 function closeReader() { openSeq++; clock.pause(); readerReady = false; restoreOriginalText(); curPdfDoc = null; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
   if ($('#lang-badge')) $('#lang-badge').hidden = true;
   if ($('#translate-btn')) $('#translate-btn').hidden = true;
-  readerChrome.show(false); P.classList.remove('cover-page');
+  readerChrome.show(false); P.classList.remove('cover-page', 'cols-1', 'cols-2');
   R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
-  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); applyTheme(); smoothScroll.resume(); smoothScroll.scrollInstant(viewScroll[view] || 0); navPill.update(true); render(); }
+  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; syncReaderModeControls(); $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); applyTheme(); smoothScroll.resume(); smoothScroll.scrollInstant(viewScroll[view] || 0); navPill.update(true); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => {
   if (e.state?.book) openBook(e.state.book, false);
@@ -1668,6 +1826,9 @@ async function initialize() {
   if (saved?.font) settings.font = saved.font;
   if (typeof saved?.autoTranslate === 'boolean') settings.autoTranslate = saved.autoTranslate;
   if (saved?.translateTarget) settings.translateTarget = saved.translateTarget;
+  if (saved?.landscapeColumns) settings.landscapeColumns = saveColumnMode(normalizeColumnMode(saved.landscapeColumns));
+  if (saved?.pdfFitLandscape) settings.pdfFitLandscape = savePdfFitMode(true, normalizePdfFitMode(saved.pdfFitLandscape, 'width'));
+  if (saved?.pdfFitPortrait) settings.pdfFitPortrait = savePdfFitMode(false, normalizePdfFitMode(saved.pdfFitPortrait, 'page'));
   await saveSet();
   $('#font-setting').value = settings.font; $('#font-value').textContent = `${settings.font} px`;
   const autoToggle = $('#auto-translate-toggle');
