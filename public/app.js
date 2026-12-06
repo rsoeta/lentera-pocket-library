@@ -5,7 +5,7 @@ import { createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initS
 import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
 import { createThemeController } from './theme.js';
-import { applyFallbackCover, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, hashTitle } from './covers.js';
+import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -150,10 +150,27 @@ async function upgradeLegacyPdfCover(book, covEl) {
     }
   } catch {}
 }
+const sizedBackfills = new Set();
+function formatBookMeta(b) {
+  return `${b.author ? `${b.author} · ` : ''}${TYPE_NAMES[b.type] || b.type.toUpperCase()} · ${formatFileSize(b.size)}`;
+}
+async function backfillBookSize(b, metaEl) {
+  if (sizedBackfills.has(b.id)) return;
+  sizedBackfills.add(b.id);
+  try {
+    const file = await getFile(b.id);
+    const sz = computeByteSize(file);
+    if (sz > 0) {
+      b.size = sz;
+      await putBook({ ...b, size: sz });
+      if (metaEl?.isConnected) metaEl.textContent = formatBookMeta(b);
+    }
+  } catch {}
+}
 function renderImageIntoCover(cov, src, book) {
   cov.classList.remove('gen', 'has-fallback');
   cov.classList.add('loading');
-  cov.querySelectorAll('.cover-ornament,.cover-title,.cover-footer,.cover-img').forEach(n => n.remove());
+  cov.querySelectorAll('.cover-frame,.cover-ornament,.cover-title,.cover-footer,.cover-img').forEach(n => n.remove());
   const img = new Image();
   img.className = 'cover-img';
   img.alt = `Sampul ${book.title}`;
@@ -197,10 +214,11 @@ function card(b, isLastRead = false) {
   } else if (isFinished(b)) {
     const complete = document.createElement('span'); complete.className = 'finished-badge'; complete.textContent = '✓ Selesai'; cov.append(complete);
   }
-  const h = document.createElement('h3'); h.textContent = b.title;
-  const m = document.createElement('div'); m.className = 'meta'; m.textContent = `${b.author ? `${b.author} · ` : ''}${TYPE_NAMES[b.type] || b.type.toUpperCase()} · ${(b.size / 1048576).toFixed(1)} MB`;
+  const h = document.createElement('h3'); h.textContent = b.title; h.title = b.title;
+  const m = document.createElement('div'); m.className = 'meta'; m.textContent = formatBookMeta(b);
+  if (!b.size || b.size <= 0) void backfillBookSize(b, m);
   const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = `<i style="width:${(b.progress || 0) * 100}%"></i>`;
-  const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + b.title);
+  const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + b.title); del.title = 'Hapus';
   const favorite = document.createElement('button'); favorite.className = 'favorite'; favorite.textContent = b.favorite ? '♥' : '♡';
   favorite.setAttribute('aria-label', 'Favorit ' + b.title); favorite.setAttribute('aria-pressed', String(!!b.favorite)); favorite.title = 'Favorit';
   favorite.onclick = async e => {
@@ -211,7 +229,10 @@ function card(b, isLastRead = false) {
   };
   del.onclick = async e => { e.stopPropagation(); if (!confirm(`Hapus "${b.title}"?`)) return;
     await tx('books', 'readwrite', s => s.delete(b.id)); await tx('files', 'readwrite', s => s.delete(b.id)); render(); };
-  el.append(cov, h, m, bar, del, favorite); el.onclick = () => openBook(b.id);
+  const actions = document.createElement('div');
+  actions.className = 'book-actions';
+  actions.append(favorite, del);
+  el.append(cov, h, m, bar, actions); el.onclick = () => openBook(b.id);
   return el;
 }
 $('#search').oninput = render;
@@ -224,7 +245,7 @@ $('#file').onchange = async e => {
     const id = crypto.randomUUID?.() || String(Date.now() + Math.random());
     try {
       const imported = await importBook(f);
-      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: f.size, added: Date.now() + i, progress: 0, coverVersion: COVER_VERSION, coverPalette: hashTitle(imported.title) };
+      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: computeByteSize(imported.data, f.size), added: Date.now() + i, progress: 0, coverVersion: COVER_VERSION, coverPalette: hashTitle(imported.title) };
       if (imported.cover) book.cover = imported.cover;
       if (imported.type === 'pdf') book.cover = await pdfCover(imported.data).catch(() => null);
       await tx('files', 'readwrite', s => s.put(imported.data, id));
@@ -546,7 +567,7 @@ async function seed() {
   const { default: list } = await import('/seed.js');
   for (const [i, b] of list.entries()) { const id = 'contoh-' + i;
     await tx('files', 'readwrite', s => s.put(b.text, id));
-    await putBook({ id, title: b.title, type: 'txt', size: new Blob([b.text]).size, added: Date.now() - i, progress: 0 }); }
+    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title) }); }
   localStorage.setItem('lentera-seeded', '1');
 }
 async function initialize() {

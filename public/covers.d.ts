@@ -16,3 +16,5 @@ export function getCoverPalette(title?: string, savedIndex?: number | null): Cov
 export function formatContinueLabel(book?: { type?: string; pdfPage?: number; chapter?: number; progress?: number } | null): string;
 export function applyFallbackCover(coverEl: HTMLElement | null, book?: { title?: string; author?: string; coverPalette?: number } | null): void;
 export function cropCoverTo2x3(sourceCanvas: HTMLCanvasElement | null, targetW?: number, targetH?: number): string;
+export function formatFileSize(bytes?: number | null): string;
+export function computeByteSize(data: unknown, fallbackSize?: number): number;
