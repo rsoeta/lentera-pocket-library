@@ -17,3 +17,14 @@ export function enhanceCards(
   elements: Iterable<HTMLElement> | ArrayLike<HTMLElement>,
   options?: { staggerStep?: number; maxStagger?: number },
 ): () => void;
+export function createReaderChrome(
+  readerEl: HTMLElement | null,
+  options?: { hideDelay?: number },
+): {
+  show(autoHide?: boolean): void;
+  hide(): void;
+  toggle(): void;
+  hold(): void;
+  suppressScroll(ms?: number): void;
+  destroy(): void;
+};

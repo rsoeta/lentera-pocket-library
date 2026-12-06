@@ -52,7 +52,8 @@ export function createPdfReader(container, doc, book, onPage, onError) {
       if (disposed || token !== sequence) return;
       const natural = pdfPage.getViewport({ scale: 1 });
       const width = viewport.clientWidth, height = viewport.clientHeight;
-      const fit = Math.min((width - 24) / natural.width, (height - 24) / natural.height);
+      if (!width || !height) return;
+      const fit = Math.min(width / natural.width, height / natural.height);
       const density = Math.min((devicePixelRatio || 1) * 2, 4, 6000 / (Math.max(natural.width, natural.height) * fit));
       const view = pdfPage.getViewport({ scale: fit * density });
       canvas.width = Math.ceil(view.width); canvas.height = Math.ceil(view.height);

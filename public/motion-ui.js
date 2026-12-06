@@ -8,6 +8,7 @@ export function prefersReducedMotion() {
 export function getStickyOffset() {
   const reader = document.querySelector('#reader');
   if (reader && !reader.hidden) {
+    if (reader.classList.contains('chrome-hidden')) return 20;
     const bar = document.querySelector('#reader .rbar');
     const h = bar?.getBoundingClientRect?.().height || 0;
     return h > 0 ? Math.round(h + 12) : 0;
@@ -294,3 +295,137 @@ export function enhanceCards(elements, { staggerStep = 0.055, maxStagger = 8 } =
     }
   };
 }
+
+/**
+ * Mengatur overlay header & footer reader agar otomatis sembunyi saat scroll / 3 detik idle
+ * dan muncul kembali saat mengetuk area tengah layar.
+ */
+export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
+  if (!readerEl) {
+    return { show() {}, hide() {}, toggle() {}, hold() {}, suppressScroll() {}, destroy() {} };
+  }
+
+  let timer = null;
+  let suppressUntil = 0;
+  let lastScrollY = window.scrollY || 0;
+  let pointerStart = null;
+
+  function clearTimer() {
+    if (timer != null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function hide() {
+    clearTimer();
+    readerEl.classList.add('chrome-hidden');
+  }
+
+  function show(autoHide = true) {
+    clearTimer();
+    readerEl.classList.remove('chrome-hidden');
+    if (autoHide && !readerEl.hidden) {
+      timer = setTimeout(() => {
+        if (!readerEl.hidden) hide();
+      }, hideDelay);
+    }
+  }
+
+  function toggle() {
+    if (readerEl.classList.contains('chrome-hidden')) show(true);
+    else hide();
+  }
+
+  function hold() {
+    show(false);
+  }
+
+  function suppressScroll(ms = 350) {
+    suppressUntil = Date.now() + ms;
+    lastScrollY = window.scrollY || 0;
+  }
+
+  function onScroll() {
+    if (readerEl.hidden) return;
+    const currentY = window.scrollY || 0;
+    if (Date.now() < suppressUntil) {
+      lastScrollY = currentY;
+      return;
+    }
+    if (!readerEl.classList.contains('chrome-hidden') && Math.abs(currentY - lastScrollY) > 8) {
+      hide();
+    }
+    lastScrollY = currentY;
+  }
+
+  function onPointerDown(event) {
+    if (readerEl.hidden || event.isPrimary === false || (event.button ?? 0) > 0) return;
+    const target = event.target;
+    if (target?.closest?.('.rbar, .rfoot, .pdf-toolbar')) {
+      show(true);
+      pointerStart = null;
+      return;
+    }
+    const page = readerEl.querySelector('#page');
+    if (!page || !page.contains(target)) {
+      pointerStart = null;
+      return;
+    }
+    if (target.closest?.('a, button, input, select, textarea, label, .chapter-nav, .reader-error')) {
+      pointerStart = null;
+      return;
+    }
+    pointerStart = { x: event.clientX ?? 0, y: event.clientY ?? 0 };
+  }
+
+  function onPointerUp(event) {
+    if (!pointerStart || readerEl.hidden || event.isPrimary === false) {
+      pointerStart = null;
+      return;
+    }
+    const x = event.clientX ?? 0;
+    const y = event.clientY ?? 0;
+    const dist = Math.hypot(x - pointerStart.x, y - pointerStart.y);
+    pointerStart = null;
+    if (dist > 10) return;
+    if (window.getSelection?.()?.toString().trim()) return;
+    const w = window.innerWidth || document.documentElement.clientWidth || 0;
+    const h = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (w > 0 && h > 0 && (x < w * 0.18 || x > w * 0.82 || y < h * 0.15 || y > h * 0.85)) return;
+    toggle();
+  }
+
+  function onFocusIn(event) {
+    if (!readerEl.hidden && event.target?.closest?.('.rbar, .rfoot, .pdf-toolbar')) {
+      show(true);
+    }
+  }
+
+  function onKeyDown(event) {
+    if (event.key === 'Escape' && !readerEl.hidden) show(true);
+  }
+
+  window.addEventListener('scroll', onScroll, { passive: true });
+  readerEl.addEventListener('pointerdown', onPointerDown);
+  readerEl.addEventListener('pointerup', onPointerUp);
+  readerEl.addEventListener('focusin', onFocusIn);
+  document.addEventListener('keydown', onKeyDown);
+
+  return {
+    show,
+    hide,
+    toggle,
+    hold,
+    suppressScroll,
+    destroy() {
+      clearTimer();
+      window.removeEventListener('scroll', onScroll);
+      readerEl.removeEventListener('pointerdown', onPointerDown);
+      readerEl.removeEventListener('pointerup', onPointerUp);
+      readerEl.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('keydown', onKeyDown);
+    },
+  };
+}
+

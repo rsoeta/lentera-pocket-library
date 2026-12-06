@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { enhanceCards, getStickyOffset, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
+import { createReaderChrome, enhanceCards, getStickyOffset, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
 
 function mockRect(el: Element, rect: Partial<DOMRect>) {
   Object.defineProperty(el, 'getBoundingClientRect', {
@@ -168,5 +168,77 @@ describe('Motion & Lenis UI', () => {
     const noopCleanup = enhanceCards([c3]);
     expect(c3.style.opacity).toBe('1');
     noopCleanup();
+  });
+
+  it('menyembunyikan overlay reader otomatis setelah 3 detik, saat scroll, dan toggle saat tap tengah layar', () => {
+    vi.useFakeTimers();
+    try {
+      const reader = document.createElement('div');
+      reader.id = 'reader';
+      const rbar = document.createElement('header');
+      rbar.className = 'rbar';
+      mockRect(rbar, { left: 0, top: 0, width: 400, height: 56 });
+      const page = document.createElement('main');
+      page.id = 'page';
+      const para = document.createElement('p');
+      para.textContent = 'Paragraf bacaan.';
+      const btn = document.createElement('button');
+      btn.textContent = 'Bab berikutnya';
+      page.append(para, btn);
+      reader.append(rbar, page);
+      document.body.append(reader);
+
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+      Object.defineProperty(window, 'scrollY', { configurable: true, writable: true, value: 0 });
+
+      const chrome = createReaderChrome(reader, { hideDelay: 3000 });
+      chrome.show(true);
+      expect(reader.classList.contains('chrome-hidden')).toBe(false);
+      expect(getStickyOffset()).toBe(68);
+
+      // Interacting with header resets the 3s timer.
+      vi.advanceTimersByTime(2000);
+      rbar.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      vi.advanceTimersByTime(2000);
+      expect(reader.classList.contains('chrome-hidden')).toBe(false);
+
+      // After 3s inactivity, chrome hides automatically.
+      vi.advanceTimersByTime(1000);
+      expect(reader.classList.contains('chrome-hidden')).toBe(true);
+      expect(getStickyOffset()).toBe(20);
+
+      // Tap center of screen toggles chrome back on.
+      const tapDown = new Event('pointerdown', { bubbles: true }) as PointerEvent;
+      Object.defineProperty(tapDown, 'clientX', { value: 200 });
+      Object.defineProperty(tapDown, 'clientY', { value: 400 });
+      const tapUp = new Event('pointerup', { bubbles: true }) as PointerEvent;
+      Object.defineProperty(tapUp, 'clientX', { value: 200 });
+      Object.defineProperty(tapUp, 'clientY', { value: 400 });
+      para.dispatchEvent(tapDown);
+      para.dispatchEvent(tapUp);
+      expect(reader.classList.contains('chrome-hidden')).toBe(false);
+
+      // Suppressed programmatic scroll does not hide chrome.
+      chrome.suppressScroll(350);
+      window.scrollY = 120;
+      window.dispatchEvent(new Event('scroll'));
+      expect(reader.classList.contains('chrome-hidden')).toBe(false);
+
+      // Real user scroll > 8px hides chrome.
+      vi.advanceTimersByTime(400);
+      window.scrollY = 160;
+      window.dispatchEvent(new Event('scroll'));
+      expect(reader.classList.contains('chrome-hidden')).toBe(true);
+
+      // hold() keeps chrome visible indefinitely.
+      chrome.hold();
+      vi.advanceTimersByTime(5000);
+      expect(reader.classList.contains('chrome-hidden')).toBe(false);
+
+      chrome.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

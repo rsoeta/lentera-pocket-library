@@ -1,7 +1,7 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
 import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
-import { enhanceCards, initMenuPill, initSmoothScroll } from './motion-ui.js';
+import { enhanceCards, initMenuPill, initSmoothScroll, createReaderChrome } from './motion-ui.js';
 import { registerOffline } from './offline.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
@@ -211,6 +211,7 @@ async function pdfCover(blob) {
 // ---------- Reader ----------
 let cur = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
 const R = $('#reader'), P = $('#page');
+const readerChrome = createReaderChrome(R, { hideDelay: 3000 });
 function applyTheme() { R.classList.toggle('night', settings.theme === 'night'); R.classList.toggle('light', settings.theme === 'light');
   document.querySelector('meta[name=theme-color]').content = settings.theme === 'night' ? '#000000' : settings.theme === 'light' ? '#f6ecd8' : '#0b0906'; }
 async function openBook(id, push = true) {
@@ -224,6 +225,7 @@ async function openBook(id, push = true) {
     const book = cur;
     if (push) history.pushState({ book: id }, '', '#baca');
     $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
+    readerChrome.suppressScroll(); readerChrome.show(true);
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
     $('#tocbtn').hidden = cur.type !== 'epub'; $('#prog').textContent = ''; applyTheme();
     R.classList.toggle('pdf-reading', cur.type === 'pdf');
@@ -257,6 +259,7 @@ function showReaderError(error) {
   clock.pause(); readerReady = false;
   pdfReader?.destroy(); pdfReader = null; R.classList.remove('pdf-reading');
   R.hidden = false; $('#library').hidden = true; $('#bottom-nav').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
+  readerChrome.hold();
   P.className = 'page rich'; P.replaceChildren();
   const box = document.createElement('section'); box.className = 'reader-error';
   const h = document.createElement('h1'); h.textContent = 'Buku tidak dapat dibuka';
@@ -265,11 +268,12 @@ function showReaderError(error) {
   const back = document.createElement('button'); back.className = 'btn'; back.textContent = 'Kembali ke rak'; back.onclick = closeReader;
   box.append(h, p, retry, back); P.append(box);
 }
-function restore() { requestAnimationFrame(() => { if (!cur || R.hidden) return; smoothScroll.resize(); const h = document.documentElement.scrollHeight - innerHeight; smoothScroll.scrollInstant((cur.progress || 0) * h); cur.progress = progress() || 0; putBook({ ...cur }); }); }
+function restore() { requestAnimationFrame(() => { if (!cur || R.hidden) return; smoothScroll.resize(); const h = document.documentElement.scrollHeight - innerHeight; readerChrome.suppressScroll(); smoothScroll.scrollInstant((cur.progress || 0) * h); cur.progress = progress() || 0; putBook({ ...cur }); }); }
 async function renderPdf(blob) {
   const book = cur; const lib = await loadPdf();
   const doc = await lib.getDocument({ data: await blob.arrayBuffer() }).promise;
   if (cur !== book || R.hidden) { doc.destroy(); return; }
+  readerChrome.suppressScroll();
   smoothScroll.scrollInstant(0);
   pdfReader = createPdfReader(P, doc, book, (page, total) => {
     if (cur?.id !== book.id) return;
@@ -299,18 +303,25 @@ function showEpubChapter(index, keepPosition = false, hash = '') {
   if (!epubBook || !cur) return;
   const chapter = epubBook.chapters[index]; if (!chapter) return;
   const seq = openSeq;
-  if (!keepPosition && !hash) { cur.chapterProgress = 0; smoothScroll.scrollInstant(0); }
+  if (!keepPosition && !hash) { cur.chapterProgress = 0; readerChrome.suppressScroll(); smoothScroll.scrollInstant(0); }
   cur.chapter = index; P.className = 'page rich'; P.style.fontSize = settings.font + 'px';
   openedUnit(index);
   P.innerHTML = `<div class="chapter-kicker">Bab ${index + 1} dari ${epubBook.chapters.length}</div>${chapter.html}`;
   const nav = document.createElement('nav'); nav.className = 'chapter-nav'; nav.setAttribute('aria-label', 'Pindah bab');
   const prev = document.createElement('button'); prev.className = 'btn'; prev.textContent = '← Bab sebelumnya'; prev.disabled = index === 0; prev.onclick = () => showEpubChapter(index - 1);
   const next = document.createElement('button'); next.className = 'btn'; next.textContent = 'Bab berikutnya →'; next.disabled = index === epubBook.chapters.length - 1; next.onclick = () => showEpubChapter(index + 1);
-  nav.append(prev, next); P.append(nav); renderToc(); smoothScroll.resize();
+  nav.append(prev, next); P.append(nav);
+  const hasImg = !!P.querySelector('img');
+  const bodyText = [...P.childNodes]
+    .filter(n => n.nodeType !== 1 || (!n.classList?.contains('chapter-kicker') && !n.classList?.contains('chapter-nav')))
+    .map(n => n.textContent || '').join('').trim();
+  P.classList.toggle('cover-page', hasImg && bodyText.length <= 20);
+  renderToc(); smoothScroll.resize();
   if (hash) {
     requestAnimationFrame(() => {
       if (seq !== openSeq || !cur || R.hidden) return;
       const target = findHashTarget(hash);
+      readerChrome.suppressScroll();
       if (target) smoothScroll.scrollToTarget(target);
       else smoothScroll.scrollInstant(0);
       cur.progress = progress() || 0;
@@ -320,6 +331,7 @@ function showEpubChapter(index, keepPosition = false, hash = '') {
     requestAnimationFrame(() => {
       if (seq !== openSeq || !cur || R.hidden) return;
       const h = document.documentElement.scrollHeight - innerHeight;
+      readerChrome.suppressScroll();
       smoothScroll.scrollInstant((cur.chapterProgress || 0) * h);
       cur.progress = progress() || 0;
       putBook({ ...cur });
@@ -361,7 +373,8 @@ P.addEventListener('keydown', e => {
   const link = e.target.closest?.('a[data-epub-chapter]');
   if (link && activateInternalLink(link)) e.preventDefault();
 });
-$('#tocbtn').onclick = () => { if (epubBook) { renderToc(); $('#toc-dialog').showModal(); } };
+$('#tocbtn').onclick = () => { if (epubBook) { readerChrome.hold(); renderToc(); $('#toc-dialog').showModal(); } };
+$('#toc-dialog').addEventListener('close', () => { if (!R.hidden) readerChrome.show(true); });
 function progress() {
   if (!cur || R.hidden) return;
   if (cur.type === 'pdf') {
@@ -387,6 +400,7 @@ function setFont(d) { if (!cur || cur.type === 'pdf') return; settings.font = Ma
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
 $('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
 function closeReader() { openSeq++; clock.pause(); readerReady = false; clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+  readerChrome.show(false); P.classList.remove('cover-page');
   if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; smoothScroll.resume(); smoothScroll.scrollInstant(0); navPill.update(true); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) : closeReader());
