@@ -7,6 +7,17 @@ import { createWakeLockController } from './wake-lock.js';
 import { createThemeController } from './theme.js';
 import { createInstallController } from './pwa-install.js';
 import { getDisplayTitle, getEditableTitle, resolvePresetDisplayTitle } from './book-title.js';
+import {
+  BOOK_CATEGORIES,
+  countBooksByCategory,
+  detectBookCategory,
+  FILTER_CATEGORIES,
+  getBookCategory,
+  isValidCategory,
+  matchesCategory,
+  readSavedCategory,
+  saveSelectedCategory,
+} from './categories.js';
 import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
@@ -73,7 +84,7 @@ function errorMessage(error, name) {
 }
 
 // ---------- Library ----------
-let books = [], booksLoaded = false, filter = 'all';
+let books = [], booksLoaded = false, filter = 'all', selectedCategory = readSavedCategory();
 let cleanupGridCards = () => {}, cleanupStatCards = () => {};
 const smoothScroll = initSmoothScroll();
 initFastScrollGuard();
@@ -96,6 +107,7 @@ function cardSignature(b, isLastRead) {
     isLastRead ? 1 : 0,
     isFinished(b) ? 1 : 0,
     b.cover ? 1 : 0,
+    getBookCategory(b),
     b.pdfPage || 0,
     b.chapter || 0,
   ].join('|');
@@ -140,15 +152,39 @@ function applyViewState(nextView, { animate = false } = {}) {
   });
   if (animate) playTabEnter(activePanel);
 }
-function renderGridFromCache() {
+function renderCategoryBar(baseList) {
+  const bar = $('#category-bar');
+  if (!bar) return;
+  const counts = countBooksByCategory(baseList);
+  bar.replaceChildren(...FILTER_CATEGORIES.map(cat => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isActive = cat === selectedCategory;
+    btn.className = isActive ? 'category-chip active' : 'category-chip';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(isActive));
+    btn.textContent = `${cat} (${counts[cat] || 0})`;
+    btn.onclick = () => {
+      selectedCategory = cat;
+      saveSelectedCategory(cat);
+      renderGridFromCache({ animateGrid: true });
+      btn.scrollIntoView?.({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+      smoothScroll.resize();
+    };
+    return btn;
+  }));
+}
+function renderGridFromCache({ animateGrid = false } = {}) {
   const q = $('#search').value.trim().toLowerCase();
   const activeFilter = view === 'shelf' ? filter : 'all';
-  const list = books.filter(b => (getDisplayTitle(b, { truncate: false }).toLowerCase().includes(q) || b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, activeFilter));
+  const baseList = books.filter(b => (getDisplayTitle(b, { truncate: false }).toLowerCase().includes(q) || b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, activeFilter));
+  renderCategoryBar(baseList);
+  const list = baseList.filter(b => matchesCategory(b, selectedCategory));
   const last = books.find(b => b.lastRead);
   const validIds = new Set(books.map(b => b.id));
   for (const id of cardCache.keys()) if (!validIds.has(id)) cardCache.delete(id);
 
-  const visibleBooks = view === 'home' && !q ? list.slice(0, 3) : list;
+  const visibleBooks = view === 'home' && !q && selectedCategory === 'Semua' ? list.slice(0, 3) : list;
   const nodes = visibleBooks.map(b => getCachedCard(b, Boolean(last && b.id === last.id)));
   const grid = $('#grid');
   if (!sameChildOrder(grid, nodes)) {
@@ -156,9 +192,16 @@ function renderGridFromCache() {
     grid.replaceChildren(...nodes);
     cleanupGridCards = enhanceCards(grid.querySelectorAll('.book'));
   }
-  $('#no-matches').hidden = !books.length || !!list.length;
+  if (animateGrid) {
+    grid.classList.remove('grid-fade');
+    void grid.offsetWidth;
+    grid.classList.add('grid-fade');
+  }
+  const isCategoryEmpty = books.length > 0 && list.length === 0 && selectedCategory !== 'Semua' && !q;
+  if ($('#category-empty')) $('#category-empty').hidden = !isCategoryEmpty;
+  $('#no-matches').hidden = !books.length || !!list.length || isCategoryEmpty;
   $('#empty').hidden = books.length > 0;
-  $('#status').textContent = books.length ? `${books.length} buku di rak${q || activeFilter !== 'all' ? ` · ${list.length} cocok` : ''}` : '';
+  $('#status').textContent = books.length ? `${books.length} buku di rak${q || activeFilter !== 'all' || selectedCategory !== 'Semua' ? ` · ${list.length} cocok` : ''}` : '';
   const c = $('#continue'); c.hidden = !last || !!q || view !== 'home';
   if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = getDisplayTitle(last); c.onclick = () => openBook(last.id); }
 }
@@ -306,6 +349,81 @@ function renderImageIntoCover(cov, src, book) {
   }
   cov.prepend(img);
 }
+$('#category-upload-btn')?.addEventListener('click', () => $('#file')?.click());
+function openBookMenuDialog(book) {
+  const dlg = $('#book-menu-dialog');
+  if (!dlg) {
+    openRenameDialog(book);
+    return;
+  }
+  const cat = getBookCategory(book);
+  if ($('#book-menu-cat')) $('#book-menu-cat').textContent = `Kategori: ${cat}`;
+  if ($('#book-menu-title')) $('#book-menu-title').textContent = getDisplayTitle(book);
+  if ($('#book-menu-category')) {
+    $('#book-menu-category').onclick = () => {
+      if (dlg.open) dlg.close();
+      openCategoryDialog(book);
+    };
+  }
+  if ($('#book-menu-rename')) {
+    $('#book-menu-rename').onclick = () => {
+      if (dlg.open) dlg.close();
+      openRenameDialog(book);
+    };
+  }
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+}
+function openCategoryDialog(book) {
+  const dlg = $('#category-dialog');
+  const optionsEl = $('#category-options');
+  const form = $('#category-form');
+  const cancelBtn = $('#category-cancel');
+  if (!dlg || !optionsEl || !form) return;
+
+  if ($('#category-book-title')) $('#category-book-title').textContent = getDisplayTitle(book);
+  let chosen = getBookCategory(book);
+
+  const renderOptions = () => {
+    optionsEl.replaceChildren(...BOOK_CATEGORIES.map(cat => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = cat === chosen;
+      btn.className = active ? 'category-option active' : 'category-option';
+      btn.setAttribute('aria-pressed', String(active));
+      btn.textContent = cat;
+      btn.onclick = () => {
+        chosen = cat;
+        renderOptions();
+      };
+      return btn;
+    }));
+  };
+  renderOptions();
+
+  if (cancelBtn) cancelBtn.onclick = () => { if (dlg.open) dlg.close(); };
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const updated = { ...book, category: chosen };
+    await putBook(updated);
+    books = books.map(item => (item.id === book.id ? updated : item));
+    if (cur?.id === book.id) cur.category = chosen;
+    if (dlg.open) dlg.close();
+    renderGridFromCache({ animateGrid: true });
+    smoothScroll.resize();
+    showNotice(`Kategori diubah ke "${chosen}".`);
+  };
+
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+}
 function openRenameDialog(book) {
   const dlg = $('#rename-dialog');
   const origEl = $('#rename-original');
@@ -373,6 +491,9 @@ function card(b, isLastRead = false) {
     void upgradeLegacyPdfCover(b, cov);
   }
 
+  const bookCategory = getBookCategory(b);
+  const catBadge = document.createElement('span'); catBadge.className = 'category-badge'; catBadge.textContent = bookCategory; catBadge.title = `Kategori: ${bookCategory}`;
+  cov.append(catBadge);
   const badge = document.createElement('span'); badge.className = `type-badge type-${b.type}`; badge.textContent = TYPE_ICONS[b.type] || '▥'; badge.title = TYPE_NAMES[b.type] || b.type; badge.setAttribute('aria-label', TYPE_NAMES[b.type] || b.type);
   cov.append(badge);
   if (isLastRead) {
@@ -390,22 +511,53 @@ function card(b, isLastRead = false) {
   if (!b.size || b.size <= 0) void backfillBookSize(b, m);
   const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = `<i style="width:${(b.progress || 0) * 100}%"></i>`;
   const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + shownTitle); del.title = 'Hapus';
-  const menuBtn = document.createElement('button'); menuBtn.className = 'book-menu-btn'; menuBtn.textContent = '⋮'; menuBtn.setAttribute('aria-label', 'Ubah judul tampil ' + shownTitle); menuBtn.title = 'Ubah Judul Tampil';
+  const menuBtn = document.createElement('button'); menuBtn.className = 'book-menu-btn'; menuBtn.textContent = '⋮'; menuBtn.setAttribute('aria-label', 'Opsi buku ' + shownTitle); menuBtn.title = 'Ubah Kategori / Judul';
   const favorite = document.createElement('button'); favorite.className = 'favorite'; favorite.textContent = b.favorite ? '♥' : '♡';
   favorite.setAttribute('aria-label', 'Favorit ' + shownTitle); favorite.setAttribute('aria-pressed', String(!!b.favorite)); favorite.title = 'Favorit';
   favorite.onclick = async e => {
     e.stopPropagation(); favorite.disabled = true;
-    try { b.favorite = !b.favorite; await putBook({ ...b }); favorite.textContent = b.favorite ? '♥' : '♡'; favorite.setAttribute('aria-pressed', String(b.favorite)); favorite.classList.toggle('favorite-pop', b.favorite); if (filter === 'favorite') render(); }
+    try { b.favorite = !b.favorite; await putBook({ ...b }); favorite.textContent = b.favorite ? '♥' : '♡'; favorite.setAttribute('aria-pressed', String(b.favorite)); favorite.classList.toggle('favorite-pop', b.favorite); if (filter === 'favorite') renderGridFromCache({ animateGrid: true }); }
     catch (error) { b.favorite = !b.favorite; showNotice(`Favorit belum tersimpan: ${error.message}`, true); }
     finally { favorite.disabled = false; }
   };
-  menuBtn.onclick = e => { e.stopPropagation(); openRenameDialog(b); };
+  menuBtn.onclick = e => { e.stopPropagation(); openBookMenuDialog(b); };
   del.onclick = async e => { e.stopPropagation(); if (!confirm(`Hapus "${shownTitle}"?`)) return;
     await tx('books', 'readwrite', s => s.delete(b.id)); await tx('files', 'readwrite', s => s.delete(b.id)); render(); };
   const actions = document.createElement('div');
   actions.className = 'book-actions';
   actions.append(favorite, menuBtn, del);
-  el.append(cov, titleWrap, m, bar, actions); el.onclick = () => openBook(b.id);
+  let pressTimer = null, pressStart = null, suppressClickUntil = 0;
+  const clearPress = () => {
+    if (pressTimer != null) { clearTimeout(pressTimer); pressTimer = null; }
+    pressStart = null;
+  };
+  el.addEventListener('pointerdown', e => {
+    if (e.button > 0 || e.target?.closest?.('.book-actions button')) return;
+    clearPress();
+    pressStart = { x: e.clientX, y: e.clientY };
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      suppressClickUntil = Date.now() + 600;
+      openBookMenuDialog(b);
+    }, 500);
+  });
+  el.addEventListener('pointermove', e => {
+    if (!pressStart) return;
+    if (Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 10) clearPress();
+  });
+  el.addEventListener('pointerup', clearPress);
+  el.addEventListener('pointercancel', clearPress);
+  el.addEventListener('contextmenu', e => {
+    if (e.target?.closest?.('.book-actions button')) return;
+    e.preventDefault();
+    clearPress();
+    openBookMenuDialog(b);
+  });
+  el.append(cov, titleWrap, m, bar, actions);
+  el.onclick = () => {
+    if (Date.now() < suppressClickUntil) return;
+    openBook(b.id);
+  };
   return el;
 }
 $('#search').oninput = () => {
@@ -422,7 +574,7 @@ $('#file').onchange = async e => {
     const id = crypto.randomUUID?.() || String(Date.now() + Math.random());
     try {
       const imported = await importBook(f);
-      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: computeByteSize(imported.data, f.size), added: Date.now() + i, progress: 0, coverVersion: COVER_VERSION, coverPalette: hashTitle(imported.title) };
+      const book = { id, title: imported.title, author: imported.author || '', type: imported.type, size: computeByteSize(imported.data, f.size), added: Date.now() + i, progress: 0, coverVersion: COVER_VERSION, coverPalette: hashTitle(imported.title), category: detectBookCategory({ title: imported.title, filename: f.name, author: imported.author }) };
       if (imported.cover) book.cover = imported.cover;
       if (imported.type === 'pdf') book.cover = await pdfCover(imported.data).catch(() => null);
       await tx('files', 'readwrite', s => s.put(imported.data, id));
@@ -771,7 +923,7 @@ async function seed() {
   const { default: list } = await import('/seed.js');
   for (const [i, b] of list.entries()) { const id = 'contoh-' + i;
     await tx('files', 'readwrite', s => s.put(b.text, id));
-    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title) }); }
+    await putBook({ id, title: b.title, type: 'txt', size: computeByteSize(b.text), added: Date.now() - i, progress: 0, coverPalette: hashTitle(b.title), category: detectBookCategory({ title: b.title }) }); }
   localStorage.setItem('lentera-seeded', '1');
 }
 async function initialize() {
@@ -797,6 +949,14 @@ async function initialize() {
         updated.displayTitle = preset;
         changed = true;
       }
+    }
+    if (!isValidCategory(updated.category)) {
+      updated.category = detectBookCategory({
+        title: updated.title,
+        displayTitle: updated.displayTitle,
+        author: updated.author,
+      });
+      changed = true;
     }
     if (changed || isFinished(updated)) await putBook(updated);
   }
