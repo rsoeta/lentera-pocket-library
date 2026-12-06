@@ -3,6 +3,7 @@ import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
 import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
 import { createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initSmoothScroll, startEpubPaperTurn } from './motion-ui.js';
 import { registerOffline } from './offline.js';
+import { createWakeLockController } from './wake-lock.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -213,6 +214,21 @@ async function pdfCover(blob) {
 let cur = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
 const R = $('#reader'), P = $('#page');
 const readerChrome = createReaderChrome(R, { hideDelay: 3000 });
+const wakeLockCtrl = createWakeLockController({ isReaderOpen: () => Boolean(cur && !R.hidden) });
+function syncWakeButton() {
+  const btn = $('#wakelock'); if (!btn) return;
+  const on = wakeLockCtrl.isEnabled();
+  btn.setAttribute('aria-pressed', String(on));
+  const label = !wakeLockCtrl.isSupported()
+    ? 'Layar tetap menyala (tidak didukung browser ini)'
+    : on ? 'Layar tetap menyala: aktif' : 'Layar tetap menyala: nonaktif';
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+}
+if ($('#wakelock')) {
+  $('#wakelock').onclick = () => { wakeLockCtrl.toggle(); syncWakeButton(); };
+  syncWakeButton();
+}
 function applyTheme() { R.classList.toggle('night', settings.theme === 'night'); R.classList.toggle('light', settings.theme === 'light');
   document.querySelector('meta[name=theme-color]').content = settings.theme === 'night' ? '#000000' : settings.theme === 'light' ? '#f6ecd8' : '#0b0906'; }
 async function openBook(id, push = true) {
@@ -226,6 +242,7 @@ async function openBook(id, push = true) {
     const book = cur;
     if (push) history.pushState({ book: id }, '', '#baca');
     $('#library').hidden = true; $('#bottom-nav').hidden = true; R.hidden = false; $('#rtitle').textContent = cur.title;
+    void wakeLockCtrl.acquire();
     readerChrome.suppressScroll(); readerChrome.hold();
     $('#rauthor').textContent = cur.author || ''; $('#rauthor').hidden = !cur.author;
     $('#tocbtn').hidden = cur.type !== 'epub'; $('#prog').textContent = ''; applyTheme();
@@ -251,7 +268,7 @@ async function openBook(id, push = true) {
       if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
       P.innerHTML = content.html; restore();
     }
-    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock();
+    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock(); void wakeLockCtrl.acquire();
     if (cur.type === 'pdf') readerChrome.hold();
     else readerChrome.show(true);
   } catch (error) {
@@ -259,7 +276,7 @@ async function openBook(id, push = true) {
   }
 }
 function showReaderError(error) {
-  clock.pause(); readerReady = false;
+  clock.pause(); readerReady = false; void wakeLockCtrl.release();
   pdfReader?.destroy(); pdfReader = null; R.classList.remove('pdf-reading');
   R.hidden = false; $('#library').hidden = true; $('#bottom-nav').hidden = true; $('#tocbtn').hidden = true; $('#prog').textContent = 'Gagal dibuka';
   readerChrome.hold();
@@ -424,7 +441,7 @@ function setFont(d) { if (!cur || cur.type === 'pdf') return; settings.font = Ma
   P.style.fontSize = settings.font + 'px'; cur.type === 'epub' ? showEpubChapter(cur.chapter || 0, true) : restore(); }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
 $('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
-function closeReader() { openSeq++; clock.pause(); readerReady = false; clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
+function closeReader() { openSeq++; clock.pause(); readerReady = false; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
   readerChrome.show(false); P.classList.remove('cover-page');
   R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
   if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; smoothScroll.resume(); smoothScroll.scrollInstant(0); navPill.update(true); render(); }
