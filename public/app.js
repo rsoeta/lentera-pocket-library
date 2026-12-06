@@ -4,6 +4,7 @@ import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFi
 import { createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initSmoothScroll, startEpubPaperTurn } from './motion-ui.js';
 import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
+import { createThemeController } from './theme.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
@@ -25,7 +26,7 @@ const putBook = b => {
   return tx('books', 'readwrite', s => s.put(b));
 };
 const getFile = id => tx('files', 'readonly', s => s.get(id));
-const settings = { font: 19, theme: 'dark' };
+const settings = { font: 19 };
 const saveSet = () => tx('settings', 'readwrite', s => s.put({ ...settings }, 'reader'));
 let activityQueue = Promise.resolve();
 function recordActivity(event) {
@@ -213,6 +214,38 @@ async function pdfCover(blob) {
 // ---------- Reader ----------
 let cur = null, pdfReader = null, epubBook = null, saveT, openSeq = 0;
 const R = $('#reader'), P = $('#page');
+const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
+const MOON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+const themeCtrl = createThemeController({ onChange: () => syncThemeUi() });
+function syncThemeUi() {
+  const mode = themeCtrl.getMode();
+  const resolved = themeCtrl.getResolved();
+  const label = mode === 'auto'
+    ? `Tema: Otomatis (${resolved === 'light' ? 'Terang' : 'Gelap'})`
+    : mode === 'light' ? 'Tema: Terang' : 'Tema: Gelap';
+  for (const btn of [$('#theme-toggle'), $('#theme')]) {
+    if (!btn) continue;
+    btn.innerHTML = resolved === 'light' ? SUN_SVG : MOON_SVG;
+    btn.dataset.mode = mode;
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+  }
+  document.querySelectorAll('[data-theme]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.theme === mode));
+  });
+  if (view === 'settings') themePill.update(true);
+}
+function handleThemeToggle() {
+  const next = themeCtrl.toggle();
+  syncThemeUi();
+  if (next === 'auto' && !$('#library').hidden) {
+    showNotice('Tema otomatis aktif (siang terang, malam gelap).');
+  }
+}
+if ($('#theme-toggle')) $('#theme-toggle').onclick = handleThemeToggle;
+if ($('#theme')) $('#theme').onclick = handleThemeToggle;
+syncThemeUi();
+
 const readerChrome = createReaderChrome(R, { hideDelay: 3000 });
 const wakeLockCtrl = createWakeLockController({ isReaderOpen: () => Boolean(cur && !R.hidden) });
 function syncWakeButton() {
@@ -229,8 +262,7 @@ if ($('#wakelock')) {
   $('#wakelock').onclick = () => { wakeLockCtrl.toggle(); syncWakeButton(); };
   syncWakeButton();
 }
-function applyTheme() { R.classList.toggle('night', settings.theme === 'night'); R.classList.toggle('light', settings.theme === 'light');
-  document.querySelector('meta[name=theme-color]').content = settings.theme === 'night' ? '#000000' : settings.theme === 'light' ? '#f6ecd8' : '#0b0906'; }
+function applyTheme() { themeCtrl.sync(); syncThemeUi(); }
 async function openBook(id, push = true) {
   const seq = ++openSeq;
   try {
@@ -440,11 +472,10 @@ addEventListener('scroll', () => { if (!cur || cur.type === 'pdf') return; const
 function setFont(d) { if (!cur || cur.type === 'pdf') return; settings.font = Math.max(12, Math.min(36, settings.font + d)); saveSet();
   P.style.fontSize = settings.font + 'px'; cur.type === 'epub' ? showEpubChapter(cur.chapter || 0, true) : restore(); }
 $('#fplus').onclick = () => setFont(2); $('#fminus').onclick = () => setFont(-2);
-$('#theme').onclick = () => { settings.theme = { dark: 'night', night: 'light', light: 'dark' }[settings.theme] || 'dark'; saveSet(); applyTheme(); };
 function closeReader() { openSeq++; clock.pause(); readerReady = false; void wakeLockCtrl.release(); clearTimeout(saveT); if (cur) { cur.lastRead = Date.now(); putBook({ ...cur }); } pdfReader?.destroy(); pdfReader = null; epubBook = null; cur = null; R.classList.remove('pdf-reading');
   readerChrome.show(false); P.classList.remove('cover-page');
   R.querySelectorAll('.epub-paper-stage').forEach(el => el.remove());
-  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); document.querySelector('meta[name=theme-color]').content = '#0b0906'; smoothScroll.resume(); smoothScroll.scrollInstant(0); navPill.update(true); render(); }
+  if ($('#toc-dialog').open) $('#toc-dialog').close(); R.hidden = true; $('#library').hidden = false; $('#bottom-nav').hidden = false; P.replaceChildren(); applyTheme(); smoothScroll.resume(); smoothScroll.scrollInstant(0); navPill.update(true); render(); }
 $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) : closeReader());
 
@@ -466,12 +497,13 @@ async function seed() {
 async function initialize() {
   let saved = await tx('settings', 'readonly', s => s.get('reader'));
   if (!saved) { try { saved = JSON.parse(localStorage.getItem('lentera-set') || 'null'); } catch {} }
-  if (saved) Object.assign(settings, saved); await saveSet();
+  if (saved?.font) settings.font = saved.font;
+  await saveSet();
   $('#font-setting').value = settings.font; $('#font-value').textContent = `${settings.font} px`;
   document.querySelectorAll('[data-theme]').forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.theme === settings.theme));
-    button.onclick = () => { settings.theme = button.dataset.theme; saveSet(); document.querySelectorAll('[data-theme]').forEach(b => b.setAttribute('aria-pressed', String(b === button))); themePill.update(); };
+    button.onclick = () => { themeCtrl.setMode(button.dataset.theme); syncThemeUi(); themePill.update(); };
   });
+  syncThemeUi();
   if (view === 'settings') themePill.update(true);
   navPill.update(true);
   $('#font-setting').oninput = e => { settings.font = Number(e.target.value); $('#font-value').textContent = `${settings.font} px`; saveSet(); };
