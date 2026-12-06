@@ -45,6 +45,12 @@ export function animatePaperSlide(
   dir: 1 | -1 | 0,
   options?: { startX?: number; duration?: number; onDone?: () => void },
 ): void;
+export function initFastScrollGuard(options?: {
+  win?: Window;
+  doc?: Document;
+  idleMs?: number;
+  speedThreshold?: number;
+}): { destroy(): void };
 export function startEpubPaperTurn(
   readerEl: HTMLElement | null,
   pageEl: HTMLElement | null,

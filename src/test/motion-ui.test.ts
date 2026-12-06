@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPaperSwipe, createReaderChrome, enhanceCards, getStickyOffset, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
+import { createPaperSwipe, createReaderChrome, enhanceCards, getStickyOffset, initFastScrollGuard, initMenuPill, initSmoothScroll } from '../../public/motion-ui.js';
 
 function mockRect(el: Element, rect: Partial<DOMRect>) {
   Object.defineProperty(el, 'getBoundingClientRect', {
@@ -325,5 +325,46 @@ describe('Motion & Lenis UI', () => {
     expect(turned).toHaveLength(2);
 
     swipe.destroy();
+  });
+
+  it('menambahkan kelas is-scrolling saat scroll cepat dan menghapusnya otomatis saat berhenti', () => {
+    vi.useFakeTimers();
+    try {
+      let y = 0;
+      Object.defineProperty(window, 'scrollY', { configurable: true, get: () => y });
+      const guard = initFastScrollGuard({ idleMs: 120, speedThreshold: 0.4 });
+
+      y = 300;
+      vi.advanceTimersByTime(16);
+      window.dispatchEvent(new Event('scroll'));
+      expect(document.documentElement.classList.contains('is-scrolling')).toBe(true);
+
+      vi.advanceTimersByTime(120);
+      expect(document.documentElement.classList.contains('is-scrolling')).toBe(false);
+
+      y = 700;
+      vi.advanceTimersByTime(16);
+      window.dispatchEvent(new Event('scroll'));
+      expect(document.documentElement.classList.contains('is-scrolling')).toBe(true);
+
+      guard.destroy();
+      expect(document.documentElement.classList.contains('is-scrolling')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tidak meninggalkan will-change permanen pada kartu dan melewati reveal ulang kartu yang sudah tampil', () => {
+    const revealed = document.createElement('div');
+    revealed.className = 'book';
+    revealed.dataset.cardRevealed = '1';
+    revealed.style.opacity = '1';
+    document.body.append(revealed);
+
+    const stop = enhanceCards([revealed]);
+    expect(revealed.style.opacity).toBe('1');
+    expect(revealed.style.willChange).toBe('');
+    stop();
+    expect(revealed.style.willChange).toBe('');
   });
 });

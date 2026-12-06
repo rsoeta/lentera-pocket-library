@@ -54,6 +54,7 @@ export function initMenuPill(container, { activeSelector, storageKey } = {}) {
   function applyInstant(rect) {
     currentAnim?.stop?.();
     currentAnim = null;
+    pill.style.willChange = '';
     pill.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
     pill.style.width = `${rect.width}px`;
     pill.style.height = `${rect.height}px`;
@@ -66,11 +67,17 @@ export function initMenuPill(container, { activeSelector, storageKey } = {}) {
       return;
     }
     currentAnim?.stop?.();
+    pill.style.willChange = 'transform, width';
     try {
-      currentAnim = animate(
+      const anim = animate(
         pill,
         { x: rect.x, y: rect.y, width: rect.width, height: rect.height, opacity: 1 },
-        { type: 'spring', stiffness: 420, damping: 32, mass: 0.8 },
+        { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+      );
+      currentAnim = anim;
+      Promise.resolve(anim?.finished).then(
+        () => { if (currentAnim === anim) pill.style.willChange = ''; },
+        () => { if (currentAnim === anim) pill.style.willChange = ''; },
       );
     } catch {
       applyInstant(rect);
@@ -164,7 +171,7 @@ export function initSmoothScroll() {
         easing: t => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
         smoothWheel: true,
         touchMultiplier: 1.5,
-        prevent: node => Boolean(node?.closest?.('.pdf-viewport, #toc-dialog, .segments')),
+        prevent: node => Boolean(node?.closest?.('.pdf-viewport, #toc-dialog, #rename-dialog, #install-ios-dialog, .segments')),
       });
     } catch {
       lenis = null;
@@ -251,45 +258,66 @@ export function initSmoothScroll() {
 /**
  * Memberikan animasi fade-in bertahap saat kartu masuk layar dan hover scale halus memakai Motion.
  */
-export function enhanceCards(elements, { staggerStep = 0.055, maxStagger = 8 } = {}) {
+export function enhanceCards(elements, { staggerStep = 0.025, maxStagger = 6 } = {}) {
   const list = [...(elements || [])];
   if (!list.length || prefersReducedMotion()) return () => {};
 
   const cleanups = [];
   const hasIO = typeof IntersectionObserver !== 'undefined';
+  const supportsHover = window.matchMedia?.('(hover: hover)')?.matches !== false;
 
   list.forEach((el, index) => {
     const delay = Math.min(index, maxStagger) * staggerStep;
-    if (hasIO) {
+    if (hasIO && el.dataset.cardRevealed !== '1') {
       el.style.opacity = '0';
-      el.style.transform = 'translateY(14px)';
+      el.style.transform = 'translateY(6px)';
       try {
         const stopInView = inView(
           el,
           () => {
-            animate(el, { opacity: [0, 1], y: [14, 0] }, { duration: 0.42, delay, ease: [0.22, 1, 0.36, 1] });
+            if (el.dataset.cardRevealed === '1') return;
+            el.dataset.cardRevealed = '1';
+            el.style.willChange = 'transform';
+            const anim = animate(el, { opacity: [0, 1], y: [6, 0] }, { duration: 0.2, delay, ease: [0.22, 1, 0.36, 1] });
+            Promise.resolve(anim?.finished).then(
+              () => { el.style.willChange = ''; },
+              () => { el.style.willChange = ''; },
+            );
           },
           { amount: 'some' },
         );
         if (typeof stopInView === 'function') cleanups.push(stopInView);
       } catch {
+        el.dataset.cardRevealed = '1';
         el.style.opacity = '';
         el.style.transform = '';
+        el.style.willChange = '';
       }
+    } else if (el.dataset.cardRevealed !== '1') {
+      el.dataset.cardRevealed = '1';
     }
 
-    try {
-      const stopHover = hover(el, () => {
-        animate(el, { scale: 1.03 }, { type: 'spring', stiffness: 360, damping: 24 });
-        return () => {
-          animate(el, { scale: 1 }, { type: 'spring', stiffness: 360, damping: 24 });
-        };
-      });
-      if (typeof stopHover === 'function') cleanups.push(stopHover);
-    } catch {}
+    if (supportsHover) {
+      try {
+        const stopHover = hover(el, () => {
+          if (document.documentElement.classList.contains('is-scrolling')) return undefined;
+          el.style.willChange = 'transform';
+          animate(el, { scale: 1.03 }, { duration: 0.16, ease: [0.22, 1, 0.36, 1] });
+          return () => {
+            const resetAnim = animate(el, { scale: 1 }, { duration: 0.16, ease: [0.22, 1, 0.36, 1] });
+            Promise.resolve(resetAnim?.finished).then(
+              () => { el.style.willChange = ''; },
+              () => { el.style.willChange = ''; },
+            );
+          };
+        });
+        if (typeof stopHover === 'function') cleanups.push(stopHover);
+      } catch {}
+    }
   });
 
   return () => {
+    for (const el of list) el.style.willChange = '';
     for (const stop of cleanups) {
       try { stop(); } catch {}
     }
@@ -624,6 +652,46 @@ let activeEpubTurnStop = null;
  * Menyiapkan lapisan ghost kertas keluar sebelum konten EPUB diganti, lalu mengembalikan
  * fungsi `play()` untuk memutar animasi geser kertas berlapis ala Google Play Books.
  */
+export function initFastScrollGuard({ win = typeof window !== 'undefined' ? window : undefined, doc = typeof document !== 'undefined' ? document : undefined, idleMs = 140, speedThreshold = 0.6 } = {}) {
+  if (!win || !doc?.documentElement) return { destroy() {} };
+
+  let lastY = win.scrollY || 0;
+  let lastT = Date.now();
+  let timer = null;
+
+  const clearScrolling = () => {
+    timer = null;
+    doc.documentElement.classList.remove('is-scrolling');
+  };
+
+  const onScroll = () => {
+    const now = Date.now();
+    const y = win.scrollY || 0;
+    const dt = Math.max(1, now - lastT);
+    const velocity = Math.abs(y - lastY) / dt;
+    lastY = y;
+    lastT = now;
+
+    if (velocity >= speedThreshold) {
+      doc.documentElement.classList.add('is-scrolling');
+      if (timer != null) clearTimeout(timer);
+      timer = setTimeout(clearScrolling, idleMs);
+    } else if (doc.documentElement.classList.contains('is-scrolling')) {
+      if (timer != null) clearTimeout(timer);
+      timer = setTimeout(clearScrolling, idleMs);
+    }
+  };
+
+  win.addEventListener?.('scroll', onScroll, { passive: true });
+  return {
+    destroy() {
+      win.removeEventListener?.('scroll', onScroll);
+      if (timer != null) clearTimeout(timer);
+      doc.documentElement.classList.remove('is-scrolling');
+    },
+  };
+}
+
 export function startEpubPaperTurn(readerEl, pageEl, dir, { startX = 0, duration = 0.36 } = {}) {
   activeEpubTurnStop?.();
   activeEpubTurnStop = null;
