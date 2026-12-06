@@ -141,6 +141,24 @@ export default defineConfig({
           maximumFileSizeToCacheInBytes: 10000000,
           runtimeCaching: [
             {
+              urlPattern: ({ url }) => url.origin === "https://fonts.googleapis.com",
+              handler: "StaleWhileRevalidate",
+              options: {
+                cacheName: `${cacheId}-fonts-css`,
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: { maxEntries: 60, maxAgeSeconds: 31536000 },
+              },
+            },
+            {
+              urlPattern: ({ url }) => url.origin === "https://fonts.gstatic.com",
+              handler: "CacheFirst",
+              options: {
+                cacheName: `${cacheId}-fonts-files`,
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: { maxEntries: 120, maxAgeSeconds: 31536000 },
+              },
+            },
+            {
               urlPattern: ({ request, url }) => request.mode === "navigate" && !url.pathname.startsWith("/~oauth"),
               handler: "NetworkFirst",
               options: {

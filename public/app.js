@@ -57,15 +57,31 @@ import {
   watchMobileLandscape,
 } from './landscape-reader.js';
 import {
+  addCustomFontToState,
+  applyRootTypographyVars,
   applyTypographyToElements,
+  clampAppFontSize,
+  clampLetterSpacing,
   clampTypographyFontSize,
   DEFAULT_TYPOGRAPHY_STATE,
+  ensureSelectedFontsLoaded,
   ensureTypographyFontsLoaded,
+  FONT_CATALOG,
+  FONT_CATEGORIES,
+  getFontCss,
+  getFontGoogleName,
+  getFontLabel,
+  loadGoogleFont,
+  makeCustomFontId,
+  normalizeLineHeight,
   normalizeTypographyState,
   readTypographyFromLocalStorage,
+  resetAppTypographyState,
   resetTypographyState,
+  resolveAppTypography,
   resolveBookTypography,
   TYPOGRAPHY_STORAGE_KEY,
+  updateAppTypographyState,
   updateTypographyState,
   writeTypographyToLocalStorage,
 } from './typography.js';
@@ -94,6 +110,8 @@ const getFile = id => tx('files', 'readonly', s => s.get(id));
 const getCachedTranslation = key => tx('translations', 'readonly', s => s.get(key)).catch(() => undefined);
 const putCachedTranslation = (key, val) => tx('translations', 'readwrite', s => s.put(val, key)).catch(() => undefined);
 let typographyState = readTypographyFromLocalStorage() || normalizeTypographyState(DEFAULT_TYPOGRAPHY_STATE);
+applyRootTypographyVars(typographyState);
+ensureSelectedFontsLoaded(typographyState);
 const settings = {
   font: typographyState.global.fontSize,
   translateTarget: 'id',
@@ -1076,8 +1094,111 @@ function saveTypographyState() {
   settings.font = typographyState.global.fontSize;
   if ($('#font-setting')) $('#font-setting').value = String(settings.font);
   if ($('#font-value')) $('#font-value').textContent = `${settings.font} px`;
+  applyRootTypographyVars(typographyState);
+  ensureSelectedFontsLoaded(typographyState, { book: cur });
+  syncTypographySettingsUi();
   void saveSet();
   return tx('settings', 'readwrite', s => s.put(typographyState, TYPOGRAPHY_STORAGE_KEY)).catch(() => {});
+}
+async function ensureAndCacheFontSelection(fontId) {
+  const googleName = getFontGoogleName(fontId);
+  if (!googleName) return;
+  const res = await loadGoogleFont(googleName, { cachedFonts: typographyState.cachedFonts }).catch(() => null);
+  if (res?.ok && res.cssUrl) {
+    const added = addCustomFontToState(typographyState, res.label || googleName, { cssUrl: res.cssUrl });
+    typographyState = added.state;
+    writeTypographyToLocalStorage(typographyState);
+    void tx('settings', 'readwrite', s => s.put(typographyState, TYPOGRAPHY_STORAGE_KEY)).catch(() => {});
+  }
+}
+function populateFontSelect(selectEl, { includeReaderPresets = false } = {}) {
+  if (!selectEl) return;
+  const frag = document.createDocumentFragment();
+  if (includeReaderPresets) {
+    const presetGroup = document.createElement('optgroup');
+    presetGroup.label = 'Bawaan Baca';
+    for (const [val, text] of [['serif', 'Serif Buku (Default)'], ['comfort', 'Nyaman (Atkinson / Lebar)']]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = text;
+      presetGroup.append(opt);
+    }
+    frag.append(presetGroup);
+  }
+  for (const cat of FONT_CATEGORIES) {
+    const group = document.createElement('optgroup');
+    group.label = cat.label;
+    for (const item of FONT_CATALOG) {
+      if (item.category !== cat.id) continue;
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = item.label;
+      group.append(opt);
+    }
+    frag.append(group);
+  }
+  if (typographyState.customFonts.length) {
+    const customGroup = document.createElement('optgroup');
+    customGroup.label = 'Font Kustom';
+    for (const name of typographyState.customFonts) {
+      const opt = document.createElement('option');
+      opt.value = makeCustomFontId(name);
+      opt.textContent = name;
+      customGroup.append(opt);
+    }
+    frag.append(customGroup);
+  }
+  selectEl.replaceChildren(frag);
+}
+function mapReadFontToDropdownValue(fontId) {
+  if (fontId === 'sans') return 'inter';
+  if (fontId === 'classic') return 'lora';
+  return fontId;
+}
+function mapReadFontToSheetPreset(fontId) {
+  if (fontId === 'inter') return 'sans';
+  if (fontId === 'lora') return 'classic';
+  return fontId;
+}
+function syncTypographySettingsUi() {
+  const app = resolveAppTypography(typographyState);
+  const read = typographyState.global;
+  const appSelect = $('#typo-app-font');
+  if (appSelect) {
+    populateFontSelect(appSelect, { includeReaderPresets: false });
+    appSelect.value = app.fontFamily;
+  }
+  if ($('#typo-app-size')) $('#typo-app-size').value = String(app.fontSize);
+  if ($('#typo-app-size-val')) $('#typo-app-size-val').textContent = `${app.fontSize}px`;
+  if ($('#typo-app-lh')) $('#typo-app-lh').value = String(app.lineHeight);
+  if ($('#typo-app-lh-val')) $('#typo-app-lh-val').textContent = String(app.lineHeight);
+  if ($('#typo-app-ls')) $('#typo-app-ls').value = String(app.letterSpacing);
+  if ($('#typo-app-ls-val')) $('#typo-app-ls-val').textContent = `${app.letterSpacing}px`;
+  const appPreview = $('#typo-app-preview');
+  if (appPreview) {
+    appPreview.style.fontFamily = app.fontCss;
+    appPreview.style.fontSize = `${app.fontSize}px`;
+    appPreview.style.lineHeight = String(app.lineHeight);
+    appPreview.style.letterSpacing = `${app.letterSpacing}px`;
+  }
+  const readSelect = $('#typo-read-font');
+  if (readSelect) {
+    populateFontSelect(readSelect, { includeReaderPresets: true });
+    readSelect.value = mapReadFontToDropdownValue(read.fontFamily);
+  }
+  if ($('#typo-read-size')) $('#typo-read-size').value = String(read.fontSize);
+  if ($('#typo-read-size-val')) $('#typo-read-size-val').textContent = `${read.fontSize}px`;
+  if ($('#typo-read-lh')) $('#typo-read-lh').value = String(read.lineHeight);
+  if ($('#typo-read-lh-val')) $('#typo-read-lh-val').textContent = String(read.lineHeight);
+  if ($('#typo-read-ls')) $('#typo-read-ls').value = String(read.letterSpacing);
+  if ($('#typo-read-ls-val')) $('#typo-read-ls-val').textContent = `${read.letterSpacing}px`;
+  const readPreview = $('#typo-read-preview');
+  if (readPreview) {
+    readPreview.style.fontFamily = getFontCss(read.fontFamily);
+    readPreview.style.fontSize = `${read.fontSize}px`;
+    readPreview.style.lineHeight = String(read.lineHeight);
+    readPreview.style.letterSpacing = `${read.letterSpacing}px`;
+  }
 }
 function getActiveTypography() {
   return resolveBookTypography(typographyState, cur);
@@ -1089,15 +1210,17 @@ function syncTypographySheetUi() {
   const sheet = $('#typo-sheet');
   if (!sheet) return;
   const resolved = getActiveTypography();
+  const sheetFontId = mapReadFontToSheetPreset(resolved.fontFamily);
   sheet.querySelectorAll('[data-typo-font]').forEach(btn => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.typoFont === resolved.fontFamily));
+    btn.setAttribute('aria-pressed', String(btn.dataset.typoFont === sheetFontId));
   });
+  if ($('#typo-sheet-font-badge')) $('#typo-sheet-font-badge').textContent = getFontLabel(resolved.fontFamily);
   const sizeRange = $('#typo-size-range');
   const sizeVal = $('#typo-size-value');
   if (sizeRange) sizeRange.value = String(resolved.fontSize);
   if (sizeVal) sizeVal.textContent = `${resolved.fontSize}px`;
   sheet.querySelectorAll('[data-typo-lh]').forEach(btn => {
-    btn.setAttribute('aria-pressed', String(Number(btn.dataset.typoLh) === resolved.lineHeight));
+    btn.setAttribute('aria-pressed', String(Math.abs(Number(btn.dataset.typoLh) - resolved.lineHeight) < 0.01));
   });
   const lsRange = $('#typo-ls-range');
   const lsVal = $('#typo-ls-value');
@@ -1303,7 +1426,11 @@ $('#typo-reset')?.addEventListener('click', () => {
   applyTypographyLive({ preservePosition: true });
 });
 document.querySelectorAll('#typo-sheet [data-typo-font]').forEach(btn => {
-  btn.addEventListener('click', () => applyTypographyPatch({ fontFamily: btn.dataset.typoFont }));
+  btn.addEventListener('click', () => {
+    const nextFont = btn.dataset.typoFont;
+    applyTypographyPatch({ fontFamily: nextFont });
+    void ensureAndCacheFontSelection(nextFont);
+  });
 });
 $('#typo-size-range')?.addEventListener('input', e => {
   applyTypographyPatch({ fontSize: clampTypographyFontSize(e.target.value) });
@@ -2011,13 +2138,17 @@ async function initialize() {
   settings.font = typographyState.global.fontSize;
   await saveTypographyState();
   ensureTypographyFontsLoaded();
+  ensureSelectedFontsLoaded(typographyState);
+  void ensureAndCacheFontSelection(typographyState.app.fontFamily);
+  void ensureAndCacheFontSelection(typographyState.global.fontFamily);
   if (typeof saved?.autoTranslate === 'boolean') settings.autoTranslate = saved.autoTranslate;
   if (saved?.translateTarget) settings.translateTarget = saved.translateTarget;
   if (saved?.landscapeColumns) settings.landscapeColumns = saveColumnMode(normalizeColumnMode(saved.landscapeColumns));
   if (saved?.pdfFitLandscape) settings.pdfFitLandscape = savePdfFitMode(true, normalizePdfFitMode(saved.pdfFitLandscape, 'width'));
   if (saved?.pdfFitPortrait) settings.pdfFitPortrait = savePdfFitMode(false, normalizePdfFitMode(saved.pdfFitPortrait, 'page'));
   await saveSet();
-  $('#font-setting').value = settings.font; $('#font-value').textContent = `${settings.font} px`;
+  if ($('#font-setting')) $('#font-setting').value = settings.font;
+  if ($('#font-value')) $('#font-value').textContent = `${settings.font} px`;
   const autoToggle = $('#auto-translate-toggle');
   const syncAutoTranslateUi = () => {
     if (!autoToggle) return;
@@ -2038,13 +2169,90 @@ async function initialize() {
   syncThemeUi();
   if (view === 'settings') themePill.update(true);
   navPill.update(true);
-  $('#font-setting').oninput = e => {
-    const nextSize = clampTypographyFontSize(e.target.value);
-    typographyState = updateTypographyState(typographyState, { fontSize: nextSize }, null);
-    settings.font = nextSize;
-    $('#font-value').textContent = `${settings.font} px`;
+  const applyAppPatch = patch => {
+    typographyState = updateAppTypographyState(typographyState, patch);
     void saveTypographyState();
   };
+  const applyReadSettingsPatch = patch => {
+    typographyState = updateTypographyState(typographyState, patch, null);
+    void saveTypographyState();
+    applyTypographyLive({ preservePosition: false });
+  };
+  const setAddMsg = (group, text, isError = false) => {
+    const msgEl = $(`#typo-${group}-add-msg`);
+    if (!msgEl) return;
+    msgEl.textContent = text;
+    msgEl.classList.toggle('is-error', isError);
+    msgEl.hidden = !text;
+  };
+  const handleAddFont = async group => {
+    const inputEl = $(`#typo-${group}-add-input`);
+    const btnEl = $(`#typo-${group}-add-btn`);
+    if (!inputEl || !btnEl) return;
+    const rawName = inputEl.value.trim();
+    if (!rawName) {
+      setAddMsg(group, 'Masukkan nama Google Font terlebih dahulu.', true);
+      return;
+    }
+    btnEl.disabled = true;
+    setAddMsg(group, `Memuat "${rawName}"…`, false);
+    const res = await loadGoogleFont(rawName, { cachedFonts: typographyState.cachedFonts });
+    btnEl.disabled = false;
+    if (!res.ok) {
+      setAddMsg(group, res.error || `Font "${rawName}" gagal dimuat.`, true);
+      return;
+    }
+    const added = addCustomFontToState(typographyState, res.label, { cssUrl: res.cssUrl });
+    typographyState = added.state;
+    const chosenId = res.fontId || added.fontId;
+    if (group === 'app') {
+      applyAppPatch({ fontFamily: chosenId });
+    } else {
+      applyReadSettingsPatch({ fontFamily: chosenId });
+    }
+    inputEl.value = '';
+    setAddMsg(group, `Font "${res.label}" aktif & tersimpan untuk offline.`, false);
+  };
+  $('#typo-app-font')?.addEventListener('change', e => {
+    const nextFont = e.target.value;
+    applyAppPatch({ fontFamily: nextFont });
+    setAddMsg('app', '', false);
+    void ensureAndCacheFontSelection(nextFont);
+  });
+  $('#typo-app-size')?.addEventListener('input', e => applyAppPatch({ fontSize: clampAppFontSize(e.target.value) }));
+  $('#typo-app-lh')?.addEventListener('input', e => applyAppPatch({ lineHeight: normalizeLineHeight(e.target.value, 1.5) }));
+  $('#typo-app-ls')?.addEventListener('input', e => applyAppPatch({ letterSpacing: clampLetterSpacing(e.target.value) }));
+  $('#typo-app-reset')?.addEventListener('click', () => {
+    typographyState = resetAppTypographyState(typographyState);
+    void saveTypographyState();
+    setAddMsg('app', '', false);
+    showNotice('Tipografi aplikasi dikembalikan ke default.');
+  });
+  $('#typo-app-add-btn')?.addEventListener('click', () => void handleAddFont('app'));
+  $('#typo-app-add-input')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); void handleAddFont('app'); }
+  });
+  $('#typo-read-font')?.addEventListener('change', e => {
+    const nextFont = e.target.value;
+    applyReadSettingsPatch({ fontFamily: nextFont });
+    setAddMsg('read', '', false);
+    void ensureAndCacheFontSelection(nextFont);
+  });
+  $('#typo-read-size')?.addEventListener('input', e => applyReadSettingsPatch({ fontSize: clampTypographyFontSize(e.target.value) }));
+  $('#typo-read-lh')?.addEventListener('input', e => applyReadSettingsPatch({ lineHeight: normalizeLineHeight(e.target.value, 1.7) }));
+  $('#typo-read-ls')?.addEventListener('input', e => applyReadSettingsPatch({ letterSpacing: clampLetterSpacing(e.target.value) }));
+  $('#typo-read-reset')?.addEventListener('click', () => {
+    typographyState = resetTypographyState(typographyState, null);
+    void saveTypographyState();
+    applyTypographyLive({ preservePosition: false });
+    setAddMsg('read', '', false);
+    showNotice('Tipografi baca dikembalikan ke default.');
+  });
+  $('#typo-read-add-btn')?.addEventListener('click', () => void handleAddFont('read'));
+  $('#typo-read-add-input')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); void handleAddFont('read'); }
+  });
+  syncTypographySettingsUi();
   $('#export-stats-btn')?.addEventListener('click', async () => {
     await activityQueue;
     const [state, statRecords] = await Promise.all([
