@@ -19,7 +19,7 @@ const icon = (name) => {
 };
 document.body.innerHTML = `
 <div id="library" class="view">
-  <header class="top"><img src="/icon.svg" alt="" class="logo"><div><h1>Lentera</h1><p class="tag">Bacaan yang menyala saat lampu padam. · Vercel Live</p></div><div class="top-actions"><button id="theme-toggle" class="icon theme-btn" aria-label="Ganti tema" title="Tema otomatis">${icon('sun')}</button><span id="net" class="net"></span></div></header>
+  <header class="top"><img src="/icon.svg" alt="" class="logo"><div><h1>Lentera</h1><p class="tag">Bacaan yang menyala saat lampu padam.</p></div><div class="top-actions"><button id="theme-toggle" class="icon theme-btn" aria-label="Ganti tema" title="Tema otomatis">${icon('sun')}</button><span id="net" class="net"></span></div></header>
   <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden><span>Versi baru tersedia</span><button id="update-now" class="btn primary update-btn" type="button">Update Sekarang</button></div>
   <div id="library-content">
     <h2 id="shelf-heading" class="section-title">Beranda</h2>
