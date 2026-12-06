@@ -201,4 +201,21 @@ html[data-theme="light"] .pdf-turn,#reader.light .pdf-turn{background:rgba(232,2
 #toc-list{display:flex;flex-direction:column;padding:8px}
 #toc-list button{text-align:left;border:0;border-radius:10px;background:transparent;color:var(--text);padding:13px 14px;font:inherit;cursor:pointer}
 #toc-list button:hover,#toc-list button[aria-current=true]{background:var(--line);color:var(--amber)}
+.install-row{border-bottom:0;padding-top:20px}
+.install-btn{width:100%;gap:10px;min-height:48px;font-weight:700}
+.install-btn svg{width:20px;height:20px;flex-shrink:0}
+.install-btn[hidden]{display:none}
+.install-status{font-size:.82rem;color:var(--muted);text-align:center;padding:10px 12px;border:1px dashed var(--line);border-radius:12px}
+.install-status[hidden]{display:none}
+.install-dialog{width:min(92vw,420px);padding:0;border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--text);box-shadow:0 20px 80px #000b}
+html[data-theme="light"] .install-dialog{box-shadow:0 20px 60px rgba(23,19,14,.25)}
+.install-dialog::backdrop{background:#000b;backdrop-filter:blur(3px)}
+html[data-theme="light"] .install-dialog::backdrop{background:rgba(23,19,14,.42)}
+.install-dialog-body{padding:20px;display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+.install-ios-step{font-size:.95rem;line-height:1.5;color:var(--text)}
+.install-ios-visual{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--amber)}
+.install-ios-share-badge{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:12px;border:1px solid var(--amber);background:rgba(255,178,26,.12);font-weight:600;font-size:.85rem;color:var(--amber)}
+.install-ios-share-badge svg{width:18px;height:18px}
+.install-ios-arrow svg{width:34px;height:34px;display:block}
+.install-dialog-ok{width:100%;margin-top:4px}
 @media(max-width:520px){.top{gap:9px}.logo{width:42px;height:42px}.tag{font-size:.72rem}.net{font-size:.65rem;padding:3px 7px}.tools{flex-wrap:wrap}.tools .primary{width:100%}.rbar{gap:0}.icon{min-width:38px}.chapter-nav .btn{font-size:.72rem;padding:9px}}

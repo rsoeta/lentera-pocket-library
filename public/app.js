@@ -5,6 +5,7 @@ import { createPaperSwipe, createReaderChrome, enhanceCards, initMenuPill, initS
 import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
 import { createThemeController } from './theme.js';
+import { createInstallController } from './pwa-install.js';
 import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
@@ -547,8 +548,16 @@ addEventListener('popstate', e => e.state?.book ? openBook(e.state.book, false) 
 // ---------- Online status, install, service worker ----------
 const net = () => { const off = !navigator.onLine; $('#net').textContent = off ? 'Offline ✓' : 'Online'; $('#net').classList.toggle('off', off); };
 addEventListener('online', net); addEventListener('offline', net); net();
-let deferred; addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; $('#install').hidden = false; });
-$('#install').onclick = async () => { deferred?.prompt(); await deferred?.userChoice; deferred = null; $('#install').hidden = true; };
+const initialPrompt = window.__lenteraEarlyInstallPrompt || null;
+window.__lenteraClearEarlyInstallCapture?.();
+createInstallController({
+  button: $('#install'),
+  labelEl: $('#install-label'),
+  statusEl: $('#install-status'),
+  iosDialog: $('#install-ios-dialog'),
+  onNotice: msg => showNotice(msg),
+  initialPrompt,
+});
 
 registerOffline({
   onUpdateAvailable: applyUpdate => {
