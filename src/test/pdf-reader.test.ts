@@ -19,7 +19,7 @@ describe('Posisi halaman PDF', () => {
     expect(rememberPdfPage({}, 1, 1).progress).toBe(1);
   });
 
-  it('tidak memblokir tap tengah untuk memunculkan tombol prev/next PDF maupun swipe geser kertas', async () => {
+  function setupPdfFixture() {
     const prevRO = globalThis.ResizeObserver;
     const prevGetContext = HTMLCanvasElement.prototype.getContext;
     const prevToDataURL = HTMLCanvasElement.prototype.toDataURL;
@@ -33,6 +33,7 @@ describe('Posisi halaman PDF', () => {
 
     const reader = document.createElement('div');
     reader.id = 'reader';
+    reader.classList.add('pdf-reading');
     const pageEl = document.createElement('main');
     pageEl.id = 'page';
     reader.append(pageEl);
@@ -52,23 +53,50 @@ describe('Posisi halaman PDF', () => {
 
     const pages: number[] = [];
     const chrome = createReaderChrome(reader, { hideDelay: 3000 });
-    const pdf = createPdfReader(pageEl, mockDoc, { pdfPage: 1 }, p => pages.push(p), err => { throw err; });
+    const pdf = createPdfReader(pageEl, mockDoc, { pdfPage: 1 }, p => pages.push(p), err => { throw err; }, () => chrome.toggle());
+    const viewport = pageEl.querySelector('.pdf-viewport') as HTMLElement;
+    const canvas = pageEl.querySelector('canvas') as HTMLCanvasElement;
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 400 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 800 });
 
+    return {
+      reader,
+      pageEl,
+      viewport,
+      canvas,
+      pages,
+      chrome,
+      pdf,
+      cleanup() {
+        pdf.destroy();
+        chrome.destroy();
+        reader.remove();
+        globalThis.ResizeObserver = prevRO;
+        HTMLCanvasElement.prototype.getContext = prevGetContext;
+        HTMLCanvasElement.prototype.toDataURL = prevToDataURL;
+      },
+    };
+  }
+
+  it('tidak menyembunyikan header/footer PDF secara otomatis setelah idle maupun scroll, kecuali ditekan manual', async () => {
+    vi.useFakeTimers();
+    const fx = setupPdfFixture();
     try {
-      const viewport = pageEl.querySelector('.pdf-viewport') as HTMLElement;
-      const canvas = pageEl.querySelector('canvas') as HTMLCanvasElement;
-      Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 400 });
-      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 800 });
+      await fx.pdf.show(1);
+      fx.chrome.hold();
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(false);
 
-      await pdf.show(1);
+      vi.advanceTimersByTime(10000);
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(false);
 
-      const toolbar = pageEl.querySelector('.pdf-toolbar') as HTMLElement;
-      expect(toolbar).not.toBeNull();
-      expect(toolbar.querySelectorAll('.pdf-turn')).toHaveLength(2);
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 120 });
+      window.dispatchEvent(new Event('scroll'));
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(false);
 
-      // Chrome hides; tapping directly on the PDF canvas center must bubble past Panzoom and restore controls.
-      chrome.hide();
-      expect(reader.classList.contains('chrome-hidden')).toBe(true);
+      const toggleBtn = fx.pageEl.querySelector('.pdf-chrome-toggle') as HTMLButtonElement;
+      expect(toggleBtn).not.toBeNull();
+      toggleBtn.click();
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(true);
 
       const pEvt = (type: string, x: number, y: number) => {
         const e = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
@@ -78,24 +106,96 @@ describe('Posisi halaman PDF', () => {
         Object.defineProperty(e, 'button', { value: 0 });
         return e;
       };
+      fx.canvas.dispatchEvent(pEvt('pointerdown', 200, 400));
+      window.dispatchEvent(pEvt('pointerup', 200, 400));
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(false);
 
-      canvas.dispatchEvent(pEvt('pointerdown', 200, 400));
-      canvas.dispatchEvent(pEvt('pointerup', 200, 400));
-      expect(reader.classList.contains('chrome-hidden')).toBe(false);
-
-      // Horizontal swipe left directly on canvas turns from page 1 to page 2.
-      canvas.dispatchEvent(pEvt('pointerdown', 300, 400));
-      window.dispatchEvent(pEvt('pointermove', 160, 402));
-      window.dispatchEvent(pEvt('pointerup', 160, 402));
-      await vi.waitFor(() => expect(pdf.page).toBe(2));
-      expect(pages).toEqual([1, 2]);
+      vi.advanceTimersByTime(10000);
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(false);
     } finally {
-      pdf.destroy();
-      chrome.destroy();
-      reader.remove();
-      globalThis.ResizeObserver = prevRO;
-      HTMLCanvasElement.prototype.getContext = prevGetContext;
-      HTMLCanvasElement.prototype.toDataURL = prevToDataURL;
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+      fx.cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('mendukung swipe sentuh 50px, zona tap kiri/kanan 20% dan tengah, serta mencegah scroll vertikal', async () => {
+    const fx = setupPdfFixture();
+    try {
+      await fx.pdf.show(1);
+      const toolbar = fx.pageEl.querySelector('.pdf-toolbar') as HTMLElement;
+      expect(toolbar).not.toBeNull();
+      expect(toolbar.querySelectorAll('.pdf-turn')).toHaveLength(2);
+
+      const tEvt = (type: string, touches: Array<{ clientX: number; clientY: number; identifier?: number }>, changed?: Array<{ clientX: number; clientY: number; identifier?: number }>) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        const list = touches.map(t => ({ identifier: t.identifier ?? 1, clientX: t.clientX, clientY: t.clientY }));
+        const changedList = (changed ?? touches).map(t => ({ identifier: t.identifier ?? 1, clientX: t.clientX, clientY: t.clientY }));
+        Object.defineProperty(e, 'touches', { value: list });
+        Object.defineProperty(e, 'changedTouches', { value: changedList });
+        return e;
+      };
+
+      // Swipe kiri >= 50px -> halaman berikutnya (1 -> 2) & cegah scroll browser
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 260, clientY: 400 }]));
+      const moveLeft = tEvt('touchmove', [{ clientX: 205, clientY: 402 }]);
+      fx.canvas.dispatchEvent(moveLeft);
+      expect(moveLeft.defaultPrevented).toBe(true);
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 205, clientY: 402 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2));
+
+      // Swipe < 50px (30px) -> tidak pindah halaman
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 200, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 170, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 170, clientY: 400 }]));
+      expect(fx.pdf.page).toBe(2);
+
+      // Swipe vertikal -> tidak pindah halaman
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 200, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 204, clientY: 280 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 204, clientY: 280 }]));
+      expect(fx.pdf.page).toBe(2);
+
+      // Multi-touch (pinch zoom) -> tidak pindah halaman (dan kembalikan zoom ke 100% sebelum uji swipe berikutnya)
+      fx.canvas.dispatchEvent(tEvt('touchstart', [
+        { identifier: 1, clientX: 150, clientY: 400 },
+        { identifier: 2, clientX: 250, clientY: 400 },
+      ]));
+      fx.canvas.dispatchEvent(tEvt('touchmove', [
+        { identifier: 1, clientX: 100, clientY: 400 },
+        { identifier: 2, clientX: 300, clientY: 400 },
+      ]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ identifier: 1, clientX: 100, clientY: 400 }]));
+      expect(fx.pdf.page).toBe(2);
+      (fx.pageEl.querySelector('button[aria-label="Pas ukuran layar"]') as HTMLButtonElement).click();
+
+      // Swipe kanan >= 50px -> halaman sebelumnya (2 -> 1)
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 140, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchmove', [{ clientX: 196, clientY: 401 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 196, clientY: 401 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(1));
+
+      // Zona tap kanan 20% (x = 360) -> next (1 -> 2)
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 360, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 360, clientY: 400 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(2));
+
+      // Zona tap kiri 20% (x = 40) -> prev (2 -> 1)
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 40, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 40, clientY: 400 }]));
+      await vi.waitFor(() => expect(fx.pdf.page).toBe(1));
+
+      // Zona tap tengah (x = 200) -> toggle kontrol tanpa pindah halaman
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 200, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 200, clientY: 400 }]));
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(true);
+      expect(fx.pdf.page).toBe(1);
+
+      fx.canvas.dispatchEvent(tEvt('touchstart', [{ clientX: 200, clientY: 400 }]));
+      fx.canvas.dispatchEvent(tEvt('touchend', [], [{ clientX: 200, clientY: 400 }]));
+      expect(fx.reader.classList.contains('chrome-hidden')).toBe(false);
+    } finally {
+      fx.cleanup();
     }
   });
 });

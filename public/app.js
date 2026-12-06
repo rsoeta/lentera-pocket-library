@@ -251,7 +251,9 @@ async function openBook(id, push = true) {
       if (seq !== openSeq || cur?.id !== book.id || R.hidden) return;
       P.innerHTML = content.html; restore();
     }
-    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock(); readerChrome.show(true);
+    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock();
+    if (cur.type === 'pdf') readerChrome.hold();
+    else readerChrome.show(true);
   } catch (error) {
     if (seq === openSeq) showReaderError(error);
   }
@@ -279,7 +281,7 @@ async function renderPdf(blob) {
   pdfReader = createPdfReader(P, doc, book, (page, total) => {
     if (cur?.id !== book.id) return;
     cur = rememberPdfPage(cur, page, total); openedUnit(page); putBook({ ...cur }); progress();
-  }, showReaderError);
+  }, showReaderError, () => readerChrome.toggle());
   await pdfReader.show(pdfReader.page);
 }
 function findHashTarget(hash) {

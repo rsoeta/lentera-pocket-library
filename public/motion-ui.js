@@ -309,6 +309,7 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
   let suppressUntil = 0;
   let lastScrollY = window.scrollY || 0;
   let pointerStart = null;
+  const isPdfMode = () => readerEl.classList.contains('pdf-reading');
 
   function clearTimer() {
     if (timer != null) {
@@ -325,15 +326,15 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
   function show(autoHide = true) {
     clearTimer();
     readerEl.classList.remove('chrome-hidden');
-    if (autoHide && !readerEl.hidden) {
+    if (autoHide && !isPdfMode() && !readerEl.hidden) {
       timer = setTimeout(() => {
-        if (!readerEl.hidden) hide();
+        if (!readerEl.hidden && !isPdfMode()) hide();
       }, hideDelay);
     }
   }
 
   function toggle() {
-    if (readerEl.classList.contains('chrome-hidden')) show(true);
+    if (readerEl.classList.contains('chrome-hidden')) show(!isPdfMode());
     else hide();
   }
 
@@ -347,7 +348,7 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
   }
 
   function onScroll() {
-    if (readerEl.hidden) return;
+    if (readerEl.hidden || isPdfMode()) return;
     const currentY = window.scrollY || 0;
     if (Date.now() < suppressUntil) {
       lastScrollY = currentY;
@@ -363,7 +364,11 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
     if (readerEl.hidden || event.isPrimary === false || (event.button ?? 0) > 0) return;
     const target = event.target;
     if (target?.closest?.('.rbar, .rfoot, .pdf-toolbar')) {
-      show(true);
+      show(!isPdfMode());
+      pointerStart = null;
+      return;
+    }
+    if (isPdfMode()) {
       pointerStart = null;
       return;
     }
@@ -380,7 +385,7 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
   }
 
   function onPointerUp(event) {
-    if (!pointerStart || readerEl.hidden || event.isPrimary === false) {
+    if (isPdfMode() || !pointerStart || readerEl.hidden || event.isPrimary === false) {
       pointerStart = null;
       return;
     }
@@ -397,13 +402,13 @@ export function createReaderChrome(readerEl, { hideDelay = 3000 } = {}) {
   }
 
   function onFocusIn(event) {
-    if (!readerEl.hidden && event.target?.closest?.('.rbar, .rfoot, .pdf-toolbar')) {
+    if (!readerEl.hidden && !isPdfMode() && event.target?.closest?.('.rbar, .rfoot, .pdf-toolbar')) {
       show(true);
     }
   }
 
   function onKeyDown(event) {
-    if (event.key === 'Escape' && !readerEl.hidden) show(true);
+    if (event.key === 'Escape' && !readerEl.hidden) show(!isPdfMode());
   }
 
   window.addEventListener('scroll', onScroll, { passive: true });

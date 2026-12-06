@@ -1,6 +1,6 @@
 import Panzoom from './vendor/panzoom.js';
 import { animate } from './vendor/motion.mjs';
-import { createPaperSwipe, prefersReducedMotion } from './motion-ui.js';
+import { prefersReducedMotion } from './motion-ui.js';
 
 // Migrate older scroll-based progress only when no exact page has been saved.
 export function savedPdfPage(book, total) {
@@ -11,7 +11,7 @@ export function rememberPdfPage(book, page, total) {
   return { ...book, pdfPage: Math.max(1, Math.min(total, page)), progress: total > 1 ? (page - 1) / (total - 1) : 1, lastRead: Date.now() };
 }
 
-export function createPdfReader(container, doc, book, onPage, onError) {
+export function createPdfReader(container, doc, book, onPage, onError, onToggleChrome) {
   container.replaceChildren();
   const viewport = document.createElement('div'); viewport.className = 'pdf-viewport';
   viewport.setAttribute('aria-label', 'Halaman PDF');
@@ -34,8 +34,10 @@ export function createPdfReader(container, doc, book, onPage, onError) {
     const rect = viewport.getBoundingClientRect();
     panzoom.zoomToPoint(panzoom.getScale() * factor, { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 });
   }
+  const toggleBtn = button('Sembunyikan atau tampilkan kontrol', '⤢', () => onToggleChrome?.());
+  toggleBtn.classList.add('pdf-chrome-toggle');
   tools.append(button('Perkecil halaman', '−', () => zoomBy(1 / 1.25)), zoomLabel,
-    button('Perbesar halaman', '+', () => zoomBy(1.25)), button('Pas ukuran layar', '↔', () => panzoom.reset({ animate: false })));
+    button('Perbesar halaman', '+', () => zoomBy(1.25)), button('Pas ukuran layar', '↔', () => panzoom.reset({ animate: false })), toggleBtn);
   toolbar.append(prev, tools, next); container.append(viewport, loading, toolbar);
   const panzoom = Panzoom(canvas, {
     minScale: 1,
@@ -44,7 +46,11 @@ export function createPdfReader(container, doc, book, onPage, onError) {
     panOnlyWhenZoomed: true,
     pinchAndPan: true,
     animate: false,
-    handleStartEvent: e => { if (e.cancelable) e.preventDefault(); },
+    handleStartEvent: e => {
+      if ((panzoom.getScale() > 1.02 || (e.touches && e.touches.length > 1)) && e.cancelable) {
+        e.preventDefault();
+      }
+    },
   });
   canvas.addEventListener('panzoomchange', () => { zoomLabel.textContent = `${Math.round(panzoom.getScale() * 100)}%`; });
   const wheel = e => {
@@ -165,21 +171,226 @@ export function createPdfReader(container, doc, book, onPage, onError) {
       }
     }
   }
-  const swipe = createPaperSwipe(viewport, {
-    getSheet: () => sheet,
-    isDisabled: () => disposed || panzoom.getScale() > 1.02,
-    canTurn: dir => (dir === 1 ? page < doc.numPages : page > 1),
-    onDrag: (offset, width) => {
-      veil.style.opacity = String(Math.min(0.32, (Math.abs(offset) / Math.max(1, width)) * 0.4));
-      sheet.classList.toggle('paper-shadow-right', offset < 0);
-      sheet.classList.toggle('paper-shadow-left', offset > 0);
+  const SWIPE_THRESHOLD = 50;
+  const LEFT_ZONE = 0.2;
+  const RIGHT_ZONE = 0.8;
+  const IGNORE_SELECTOR = 'a, button, input, select, textarea, label, .rbar, .rfoot, .pdf-toolbar, .chapter-nav, .reader-error';
+  let gesture = null;
+  let snapAnim = null;
+  let multiTouch = false;
+  let lastTouchAt = 0;
+
+  function clearGestureVisuals() {
+    veil.style.opacity = '0';
+    sheet.classList.remove('paper-dragging', 'paper-shadow-right', 'paper-shadow-left');
+    sheet.style.transform = '';
+  }
+
+  function snapGestureBack() {
+    snapAnim?.stop?.();
+    veil.style.opacity = '0';
+    sheet.classList.remove('paper-dragging', 'paper-shadow-right', 'paper-shadow-left');
+    if (prefersReducedMotion()) {
+      sheet.style.transform = '';
+      return;
+    }
+    snapAnim = animate(sheet, { x: 0 }, { type: 'spring', stiffness: 420, damping: 34 });
+    snapAnim.finished?.then(() => { sheet.style.transform = ''; }).catch(() => {});
+  }
+
+  function canTurnPage(dir) {
+    return dir === 1 ? page < doc.numPages : page > 1;
+  }
+
+  function shouldIgnoreGestureTarget(target) {
+    return Boolean(target?.closest?.(IGNORE_SELECTOR));
+  }
+
+  function handlePdfTap(clientX) {
+    if (window.getSelection?.()?.toString().trim()) return;
+    const rect = viewport.getBoundingClientRect?.() || { left: 0, width: 0 };
+    const w = rect.width || window.innerWidth || document.documentElement.clientWidth || 0;
+    const x = rect.width > 0 ? clientX - rect.left : clientX;
+    if (w > 0 && x < w * LEFT_ZONE) {
+      if (page > 1) turn(page - 1, -1).catch(onError);
+      return;
+    }
+    if (w > 0 && x > w * RIGHT_ZONE) {
+      if (page < doc.numPages) turn(page + 1, 1).catch(onError);
+      return;
+    }
+    onToggleChrome?.();
+  }
+
+  function beginGesture(x, y, id, kind) {
+    snapAnim?.stop?.();
+    clearGestureVisuals();
+    gesture = { id, kind, startX: x, startY: y, lastX: x, lock: null, offset: 0 };
+  }
+
+  function moveGesture(x, y, onHorizontalMove) {
+    if (!gesture || disposed || panzoom.getScale() > 1.02) return;
+    const dx = x - gesture.startX;
+    const dy = y - gesture.startY;
+    if (!gesture.lock) {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+        gesture.lock = 'x';
+        sheet.classList.add('paper-dragging');
+      } else {
+        gesture.lock = 'y';
+        return;
+      }
+    }
+    if (gesture.lock !== 'x') return;
+    onHorizontalMove?.();
+    gesture.lastX = x;
+    const dir = dx < 0 ? 1 : -1;
+    const offset = canTurnPage(dir) ? dx : dx * 0.22;
+    gesture.offset = offset;
+    sheet.style.transform = `translate3d(${offset}px, 0, 0)`;
+    const width = viewport.clientWidth || window.innerWidth || 360;
+    veil.style.opacity = String(Math.min(0.32, (Math.abs(offset) / Math.max(1, width)) * 0.4));
+    sheet.classList.toggle('paper-shadow-right', offset < 0);
+    sheet.classList.toggle('paper-shadow-left', offset > 0);
+  }
+
+  function endGesture(x, y) {
+    if (!gesture) return;
+    const current = gesture;
+    gesture = null;
+    if (disposed || panzoom.getScale() > 1.02) {
+      clearGestureVisuals();
+      return;
+    }
+    if (current.lock === 'y') return;
+    const dx = x - current.startX;
+    if (current.lock === 'x') {
+      const dir = dx < 0 ? 1 : -1;
+      if (Math.abs(dx) >= SWIPE_THRESHOLD && canTurnPage(dir)) {
+        veil.style.opacity = '0';
+        sheet.classList.remove('paper-dragging', 'paper-shadow-right', 'paper-shadow-left');
+        turn(page + dir, dir, current.offset).catch(onError);
+      } else {
+        snapGestureBack();
+      }
+      return;
+    }
+    if (Math.hypot(dx, y - current.startY) <= 12) {
+      handlePdfTap(x);
+    }
+  }
+
+  function findTouch(list, id) {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.identifier === id) return list[i];
+    }
+    return list[0] || null;
+  }
+
+  const onTouchStart = e => {
+    lastTouchAt = Date.now();
+    const touches = e.touches || [];
+    if (disposed || shouldIgnoreGestureTarget(e.target) || panzoom.getScale() > 1.02) {
+      gesture = null;
+      return;
+    }
+    if (touches.length > 1) {
+      multiTouch = true;
+      gesture = null;
+      clearGestureVisuals();
+      return;
+    }
+    multiTouch = false;
+    const t = touches[0];
+    if (!t) return;
+    beginGesture(t.clientX ?? 0, t.clientY ?? 0, t.identifier ?? 0, 'touch');
+  };
+
+  const onTouchMove = e => {
+    lastTouchAt = Date.now();
+    const touches = e.touches || [];
+    if (multiTouch || touches.length > 1) {
+      multiTouch = true;
+      gesture = null;
+      clearGestureVisuals();
+      return;
+    }
+    if (!gesture || gesture.kind !== 'touch') return;
+    const t = findTouch(touches, gesture.id);
+    if (!t) return;
+    moveGesture(t.clientX ?? 0, t.clientY ?? 0, () => {
+      if (e.cancelable) e.preventDefault();
+    });
+  };
+
+  const onTouchEnd = e => {
+    lastTouchAt = Date.now();
+    const touches = e.touches || [];
+    if (multiTouch) {
+      if (touches.length === 0) multiTouch = false;
+      gesture = null;
+      return;
+    }
+    if (!gesture || gesture.kind !== 'touch') return;
+    const changed = e.changedTouches || [];
+    const t = findTouch(changed, gesture.id);
+    endGesture(t?.clientX ?? gesture.lastX, t?.clientY ?? gesture.startY);
+  };
+
+  const onTouchCancel = e => {
+    lastTouchAt = Date.now();
+    if ((e.touches?.length || 0) === 0) multiTouch = false;
+    if (gesture?.kind !== 'touch') return;
+    gesture = null;
+    snapGestureBack();
+  };
+
+  const onPointerDown = e => {
+    if (e.pointerType === 'touch' || Date.now() - lastTouchAt < 450) return;
+    if (disposed || e.isPrimary === false || (e.button ?? 0) > 0) return;
+    if (shouldIgnoreGestureTarget(e.target) || panzoom.getScale() > 1.02) return;
+    beginGesture(e.clientX ?? 0, e.clientY ?? 0, e.pointerId ?? 'mouse', 'pointer');
+  };
+
+  const onPointerMove = e => {
+    if (!gesture || gesture.kind !== 'pointer' || (e.pointerId ?? 'mouse') !== gesture.id) return;
+    moveGesture(e.clientX ?? 0, e.clientY ?? 0);
+  };
+
+  const onPointerUp = e => {
+    if (!gesture || gesture.kind !== 'pointer' || (e.pointerId ?? 'mouse') !== gesture.id) return;
+    endGesture(e.clientX ?? gesture.lastX, e.clientY ?? gesture.startY);
+  };
+
+  const onPointerCancel = e => {
+    if (!gesture || gesture.kind !== 'pointer' || (e.pointerId ?? 'mouse') !== gesture.id) return;
+    gesture = null;
+    snapGestureBack();
+  };
+
+  viewport.addEventListener('touchstart', onTouchStart, { passive: true });
+  viewport.addEventListener('touchmove', onTouchMove, { passive: false });
+  viewport.addEventListener('touchend', onTouchEnd, { passive: true });
+  viewport.addEventListener('touchcancel', onTouchCancel, { passive: true });
+  viewport.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerCancel);
+  const swipe = {
+    destroy() {
+      snapAnim?.stop?.();
+      gesture = null;
+      viewport.removeEventListener('touchstart', onTouchStart);
+      viewport.removeEventListener('touchmove', onTouchMove);
+      viewport.removeEventListener('touchend', onTouchEnd);
+      viewport.removeEventListener('touchcancel', onTouchCancel);
+      viewport.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
     },
-    onCancel: () => {
-      veil.style.opacity = '0';
-      sheet.classList.remove('paper-shadow-right', 'paper-shadow-left');
-    },
-    onTurn: (dir, dragX) => { turn(page + dir, dir, dragX).catch(onError); },
-  });
+  };
   const onKeyDown = e => {
     if (disposed || panzoom.getScale() > 1.02) return;
     if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
