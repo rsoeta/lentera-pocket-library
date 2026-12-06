@@ -1,6 +1,6 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
-import { applyActivity, createReadingClock, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
+import { applyActivity, createReadingClock, dayKey, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
 import { createPaperSwipe, createReaderChrome, enhanceCards, initFastScrollGuard, initMenuPill, initSmoothScroll, startEpubPaperTurn } from './motion-ui.js';
 import { registerOffline } from './offline.js';
 import { createWakeLockController } from './wake-lock.js';
@@ -24,12 +24,21 @@ import {
 } from './categories.js';
 import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
 import { detectLanguage, TRANSLATE_CONFIRMED_KEY, translateParagraph } from './translate.js';
+import {
+  applyReadingStatDelta,
+  formatStatsExportText,
+  getCategoryColor,
+  isActivelyReading,
+  isLightColor,
+  makeReadingStatId,
+  summarizeCategoryStats,
+} from './reading-stats.js';
 
 // Lentera — perpustakaan offline. IndexedDB: "books" (metadata+cover), "files" (isi buku).
 const $ = s => document.querySelector(s);
 const DB = new Promise((res, rej) => {
-  const r = indexedDB.open('lentera', 3);
-  r.onupgradeneeded = () => { for (const name of ['books', 'files', 'activity', 'settings', 'translations']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, name === 'books' ? { keyPath: 'id' } : undefined); };
+  const r = indexedDB.open('lentera', 4);
+  r.onupgradeneeded = () => { for (const name of ['books', 'files', 'activity', 'settings', 'translations', 'readingStats']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, name === 'books' || name === 'readingStats' ? { keyPath: 'id' } : undefined); };
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 async function tx(store, mode, fn) {
@@ -40,6 +49,7 @@ async function tx(store, mode, fn) {
   });
 }
 const allBooks = () => tx('books', 'readonly', s => s.getAll());
+const allReadingStats = () => tx('readingStats', 'readonly', s => s.getAll()).catch(() => []);
 const putBook = b => {
   if (isFinished(b)) { b.completedAt ||= Date.now(); if (cur?.id === b.id) cur.completedAt ||= b.completedAt; recordActivity({ bookId: b.id, finished: true }); }
   return tx('books', 'readwrite', s => s.put(b));
@@ -57,17 +67,61 @@ function recordActivity(event) {
   }).catch(error => showNotice(`Statistik belum tersimpan: ${error.message}`, true));
   return activityQueue;
 }
+function recordReadingStat({ bookId, minutesDelta = 0, pagesDelta = 0, categories = [] }) {
+  if (!bookId || (minutesDelta <= 0 && pagesDelta <= 0)) return activityQueue;
+  const date = dayKey();
+  const statId = makeReadingStatId(bookId, date);
+  activityQueue = activityQueue.then(async () => {
+    const existing = await tx('readingStats', 'readonly', s => s.get(statId));
+    const next = applyReadingStatDelta(existing, { bookId, date, minutesDelta, pagesDelta, categories });
+    await tx('readingStats', 'readwrite', s => s.put(next));
+  }).catch(() => {});
+  return activityQueue;
+}
 let readerReady = false;
-const clock = createReadingClock(recordActivity);
-function syncClock() { if (readerReady && !R.hidden && document.visibilityState === 'visible' && document.hasFocus()) clock.resume(); else clock.pause(); }
+let lastInteractionAt = 0;
+const seenUnitsInSession = new Set();
+function markReadingInteraction() {
+  lastInteractionAt = Date.now();
+  syncClock();
+}
+const clock = createReadingClock(event => {
+  recordActivity(event);
+  if (cur && event?.end > event?.start) {
+    const minutesDelta = (event.end - event.start) / 60000;
+    recordReadingStat({ bookId: cur.id, minutesDelta, categories: getBookCategories(cur) });
+  }
+});
+function canCountActiveReading() {
+  const wakeOk = wakeLockCtrl ? (wakeLockCtrl.isEnabled() || document.visibilityState === 'visible') : document.visibilityState === 'visible';
+  return wakeOk && isActivelyReading({
+    readerOpen: readerReady && !R.hidden,
+    visible: document.visibilityState === 'visible',
+    focused: typeof document.hasFocus === 'function' ? document.hasFocus() : true,
+    lastInteractionAt,
+  });
+}
+function syncClock() { if (canCountActiveReading()) clock.resume(); else clock.pause(); }
 addEventListener('focus', syncClock); addEventListener('blur', () => clock.pause());
 document.addEventListener('visibilitychange', syncClock);
 addEventListener('pagehide', () => { clock.pause(); if (cur) putBook({ ...cur }); });
 addEventListener('pageshow', syncClock);
-setInterval(() => { if (readerReady && document.visibilityState === 'visible' && document.hasFocus()) { clock.flush(); recordActivity({ opened: true }); } }, 10000);
+setInterval(() => {
+  if (canCountActiveReading()) { clock.flush(); recordActivity({ opened: true }); }
+  else if (readerReady && !R.hidden) clock.pause();
+}, 10000);
 function openedUnit(unit) {
   if (!cur) return;
-  cur.lastRead = Date.now(); recordActivity({ bookId: cur.id, opened: true, ...(unit == null ? {} : { unit }) });
+  markReadingInteraction();
+  cur.lastRead = Date.now();
+  recordActivity({ bookId: cur.id, opened: true, ...(unit == null ? {} : { unit }) });
+  if (unit != null) {
+    const unitKey = `${cur.id}:${unit}`;
+    if (!seenUnitsInSession.has(unitKey)) {
+      seenUnitsInSession.add(unitKey);
+      recordReadingStat({ bookId: cur.id, pagesDelta: 1, categories: getBookCategories(cur) });
+    }
+  }
 }
 if (navigator.storage?.persist) navigator.storage.persist();
 
@@ -91,17 +145,20 @@ function errorMessage(error, name) {
 }
 
 // ---------- Library ----------
-let books = [], booksLoaded = false, filter = 'all', selectedCategory = readSavedCategory();
+let books = [], booksLoaded = false, filter = 'all', selectedCategory = readSavedCategory(), statsRange = 'week';
 let cleanupGridCards = () => {}, cleanupStatCards = () => {};
 const smoothScroll = initSmoothScroll();
 initFastScrollGuard();
-const VIEW_PATHS = { home: '/', shelf: '/rak.html', stats: '/statistik.html', settings: '/pengaturan.html' };
-function pathToView(pathname = location.pathname) {
-  return ({ '/rak.html': 'shelf', '/rak': 'shelf', '/statistik.html': 'stats', '/statistik': 'stats', '/pengaturan.html': 'settings', '/pengaturan': 'settings' })[pathname] || 'home';
+const VIEW_PATHS = { shelf: '/', favorite: '/rak.html#favorit', stats: '/statistik.html', settings: '/pengaturan.html' };
+function pathToView(pathname = location.pathname, hash = location.hash) {
+  if (pathname === '/statistik.html' || pathname === '/statistik') return 'stats';
+  if (pathname === '/pengaturan.html' || pathname === '/pengaturan') return 'settings';
+  if (hash === '#favorit') return 'favorite';
+  return 'shelf';
 }
 if (location.pathname === '/index.html') history.replaceState(history.state, '', '/' + location.search + location.hash);
-let view = pathToView(location.pathname);
-const viewScroll = { home: 0, shelf: 0, stats: 0, settings: 0 };
+let view = pathToView(location.pathname, location.hash);
+const viewScroll = { shelf: 0, favorite: 0, stats: 0, settings: 0 };
 const cardCache = new Map();
 function cardSignature(b, isLastRead) {
   return [
@@ -144,15 +201,16 @@ function playTabEnter(panelEl) {
 const navPill = initMenuPill($('#bottom-nav'), { activeSelector: 'a[aria-current="page"]', storageKey: 'lentera-nav-pill' });
 const filterPill = initMenuPill($('#shelf-filters'), { activeSelector: 'button[aria-pressed="true"]' });
 const themePill = initMenuPill($('#theme-options'), { activeSelector: 'button[aria-pressed="true"]' });
+const statsRangePill = initMenuPill($('#stats-range'), { activeSelector: 'button[aria-pressed="true"]' });
 function applyViewState(nextView, { animate = false } = {}) {
   view = nextView;
   const activePanel = view === 'stats' ? $('#statistics') : view === 'settings' ? $('#preferences') : $('#library-content');
-  $('#library-content').hidden = !['home', 'shelf'].includes(view);
+  $('#library-content').hidden = !['shelf', 'favorite'].includes(view);
   $('#statistics').hidden = view !== 'stats';
   $('#preferences').hidden = view !== 'settings';
-  $('#shelf-heading').textContent = view === 'shelf' ? 'Rak Buku' : 'Beranda';
+  $('#shelf-heading').textContent = view === 'favorite' ? 'Buku Favorit' : 'Rak Buku';
   $('#shelf-filters').hidden = view !== 'shelf';
-  $('#all-books').hidden = view !== 'home';
+  if ($('#all-books')) $('#all-books').hidden = true;
   document.querySelectorAll('#bottom-nav a').forEach(a => {
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -183,7 +241,7 @@ function renderCategoryBar(baseList) {
 }
 function renderGridFromCache({ animateGrid = false } = {}) {
   const q = $('#search').value.trim().toLowerCase();
-  const activeFilter = view === 'shelf' ? filter : 'all';
+  const activeFilter = view === 'favorite' ? 'favorite' : filter;
   const baseList = books.filter(b => (getDisplayTitle(b, { truncate: false }).toLowerCase().includes(q) || b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, activeFilter));
   renderCategoryBar(baseList);
   const list = baseList.filter(b => matchesCategory(b, selectedCategory));
@@ -191,7 +249,7 @@ function renderGridFromCache({ animateGrid = false } = {}) {
   const validIds = new Set(books.map(b => b.id));
   for (const id of cardCache.keys()) if (!validIds.has(id)) cardCache.delete(id);
 
-  const visibleBooks = view === 'home' && !q && selectedCategory === 'Semua' ? list.slice(0, 3) : list;
+  const visibleBooks = list;
   const nodes = visibleBooks.map(b => getCachedCard(b, Boolean(last && b.id === last.id)));
   const grid = $('#grid');
   if (!sameChildOrder(grid, nodes)) {
@@ -209,11 +267,11 @@ function renderGridFromCache({ animateGrid = false } = {}) {
   $('#no-matches').hidden = !books.length || !!list.length || isCategoryEmpty;
   $('#empty').hidden = books.length > 0;
   $('#status').textContent = books.length ? `${books.length} buku di rak${q || activeFilter !== 'all' || selectedCategory !== 'Semua' ? ` · ${list.length} cocok` : ''}` : '';
-  const c = $('#continue'); c.hidden = !last || !!q || view !== 'home';
+  const c = $('#continue'); c.hidden = !last || !!q || view !== 'shelf';
   if (last) { c.innerHTML = `<small>Lanjut baca</small><b></b><span class="muted">${Math.round((last.progress || 0) * 100)}% selesai</span>`; c.querySelector('b').textContent = getDisplayTitle(last); c.onclick = () => openBook(last.id); }
 }
 function switchView(nextView, { push = true } = {}) {
-  if (!VIEW_PATHS[nextView]) nextView = 'home';
+  if (!VIEW_PATHS[nextView]) nextView = 'shelf';
   if (nextView === view && R.hidden) {
     navPill.update(false);
     return;
@@ -222,7 +280,7 @@ function switchView(nextView, { push = true } = {}) {
   if (push) history.pushState({ view: nextView }, '', VIEW_PATHS[nextView]);
   applyViewState(nextView, { animate: true });
   navPill.update(false);
-  if (view === 'home' || view === 'shelf') {
+  if (view === 'shelf' || view === 'favorite') {
     if (booksLoaded) renderGridFromCache();
     else void render();
     if (view === 'shelf') filterPill.update(true);
@@ -266,14 +324,134 @@ async function render() {
   if (view === 'shelf') filterPill.update(true);
   smoothScroll.resize();
 }
+document.querySelectorAll('[data-range]').forEach(button => {
+  button.onclick = () => {
+    statsRange = button.dataset.range || 'week';
+    document.querySelectorAll('[data-range]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+    statsRangePill.update(false);
+    void renderStatistics();
+  };
+});
+function renderDonutChart(top3) {
+  const host = $('#stats-donut');
+  const legend = $('#stats-donut-legend');
+  if (!host || !legend) return;
+  const r = 44;
+  const circ = 2 * Math.PI * r;
+  const totalTop = top3.reduce((sum, item) => sum + item.minutes, 0);
+
+  let arcs = `<circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--line)" stroke-width="14"/>`;
+  if (totalTop > 0) {
+    let offset = 0;
+    for (const item of top3) {
+      const len = (item.minutes / totalTop) * circ;
+      arcs += `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${item.color}" stroke-width="14" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"/>`;
+      offset += len;
+    }
+  }
+  const topLabel = top3[0] ? `${top3[0].percent}%` : '0%';
+  host.innerHTML = `<svg class="stats-donut-svg" viewBox="0 0 120 120" role="img" aria-label="Proporsi tiga kategori teratas">${arcs}<text x="60" y="64" text-anchor="middle" class="stats-donut-center">${topLabel}</text></svg>`;
+
+  if (!top3.length) {
+    legend.innerHTML = '<span class="muted">Belum ada data kategori</span>';
+    return;
+  }
+  legend.replaceChildren(...top3.map(item => {
+    const row = document.createElement('div');
+    row.className = 'stats-legend-row';
+    const dot = document.createElement('i');
+    dot.className = 'stats-legend-dot';
+    dot.style.background = item.color;
+    const name = document.createElement('span');
+    name.className = 'stats-legend-name';
+    name.textContent = item.category;
+    const pct = document.createElement('strong');
+    pct.textContent = `${item.percent}%`;
+    row.append(dot, name, pct);
+    return row;
+  }));
+}
+function renderCategoryBars(catItems) {
+  const host = $('#stats-category-bars');
+  if (!host) return;
+  if (!catItems.length) {
+    host.innerHTML = '<p class="muted">Tambahkan buku dan mulai membaca untuk melihat grafik kategori.</p>';
+    return;
+  }
+  const active = catItems.filter(c => c.minutes > 0 || c.bookCount > 0);
+  host.replaceChildren(...active.map(item => {
+    const row = document.createElement('div');
+    row.className = 'stats-bar-row';
+    const head = document.createElement('div');
+    head.className = 'stats-bar-head';
+    const label = document.createElement('span');
+    label.textContent = item.category;
+    const val = document.createElement('strong');
+    val.textContent = `${item.percent}% · ${Math.round(item.minutes)}m`;
+    head.append(label, val);
+
+    const track = document.createElement('div');
+    track.className = 'stats-bar-track';
+    const fill = document.createElement('i');
+    fill.className = 'stats-bar-fill';
+    fill.style.width = `${item.percent}%`;
+    fill.style.background = item.color;
+    track.append(fill);
+
+    row.append(head, track);
+    return row;
+  }));
+}
 async function renderStatistics() {
   await activityQueue;
-  const state = await tx('activity', 'readonly', s => s.get('totals')) || emptyActivity();
-  const summary = summarizeActivity(state);
+  const [state, statRecords] = await Promise.all([
+    tx('activity', 'readonly', s => s.get('totals')),
+    allReadingStats(),
+  ]);
+  const summary = summarizeActivity(state || emptyActivity());
+  const catSummary = summarizeCategoryStats(statRecords, books, {
+    range: statsRange,
+    getCategories: getBookCategories,
+    getTitle: getDisplayTitle,
+  });
+
+  if ($('#persona-badge')) $('#persona-badge').textContent = catSummary.persona.badge;
+  if ($('#persona-title')) $('#persona-title').textContent = catSummary.persona.title;
+  if ($('#persona-subtitle')) $('#persona-subtitle').textContent = catSummary.persona.subtitle;
+
+  const shownMinutes = catSummary.totalMinutes > 0
+    ? Math.max(1, Math.round(catSummary.totalMinutes))
+    : Math.round(summary.hours * 60);
+  if ($('#stat-minutes')) $('#stat-minutes').textContent = shownMinutes.toLocaleString('id-ID');
   $('#stat-finished').textContent = summary.finished.toLocaleString('id-ID');
-  $('#stat-hours').textContent = summary.hours.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  $('#stat-pages').textContent = summary.pages.toLocaleString('id-ID');
+  $('#stat-pages').textContent = Math.max(catSummary.totalPages, summary.pages).toLocaleString('id-ID');
   $('#stat-streak').textContent = `${summary.streak} hari beruntun`;
+
+  const topBookCard = $('#stats-top-book');
+  if (topBookCard) {
+    topBookCard.hidden = !catSummary.topBook;
+    if (catSummary.topBook) {
+      if ($('#top-book-title')) $('#top-book-title').textContent = catSummary.topBook.title;
+      if ($('#top-book-minutes')) $('#top-book-minutes').textContent = `${Math.max(1, Math.round(catSummary.topBook.minutes))} menit dibaca`;
+    }
+  }
+
+  renderDonutChart(catSummary.top3);
+  renderCategoryBars(catSummary.categories);
+
+  if ($('#insight-praise-text')) $('#insight-praise-text').textContent = catSummary.insights.praise.text;
+  const chCard = $('#insight-challenge');
+  const chBtn = $('#insight-challenge-btn');
+  if (chCard) {
+    const ch = catSummary.insights.challenge;
+    chCard.hidden = !ch;
+    if (ch) {
+      if ($('#insight-challenge-text')) $('#insight-challenge-text').textContent = ch.text;
+      if (chBtn) chBtn.onclick = () => openBook(ch.bookId);
+    }
+  }
+
+  statsRangePill.update(true);
   cleanupStatCards();
   cleanupStatCards = enhanceCards($('#statistics').querySelectorAll('.stat-card'));
   const max = Math.max(1, ...summary.days.map(d => d.minutes));
@@ -554,6 +732,12 @@ function card(b, isLastRead = false) {
   bookCategories.slice(0, MAX_BOOK_CATEGORIES).forEach((cat, idx) => {
     const pill = document.createElement('span');
     pill.className = idx === 0 ? 'cat-pill primary' : 'cat-pill secondary';
+    if (idx === 0) {
+      const bgColor = getCategoryColor(cat);
+      pill.style.background = bgColor;
+      pill.style.borderColor = bgColor;
+      pill.style.color = isLightColor(bgColor) ? '#1a1205' : '#faf4e8';
+    }
     pill.textContent = cat;
     catRow.append(pill);
   });
@@ -1036,7 +1220,7 @@ async function openBook(id, push = true) {
       restore();
       if (settings.autoTranslate && !detectedLang.isIndonesian) void startPageTranslation();
     }
-    readerReady = true; openedUnit(); await putBook({ ...cur }); syncClock(); void wakeLockCtrl.acquire();
+    readerReady = true; seenUnitsInSession.clear(); markReadingInteraction(); openedUnit(); await putBook({ ...cur }); syncClock(); void wakeLockCtrl.acquire();
     if (cur.type === 'pdf') readerChrome.hold();
     else readerChrome.show(true);
   } catch (error) {
@@ -1220,7 +1404,9 @@ function progress() {
   $('#prog').textContent = `${Math.round(r * 100)}%`;
   return r;
 }
-addEventListener('scroll', () => { if (!cur || cur.type === 'pdf') return; const r = progress(); if (r == null) return;
+R.addEventListener('pointerdown', () => { if (readerReady && !R.hidden) markReadingInteraction(); }, { passive: true });
+R.addEventListener('keydown', () => { if (readerReady && !R.hidden) markReadingInteraction(); });
+addEventListener('scroll', () => { if (!cur || cur.type === 'pdf') return; markReadingInteraction(); const r = progress(); if (r == null) return;
   if (cur.type === 'epub') { const h = document.documentElement.scrollHeight - innerHeight; cur.chapterProgress = h > 0 ? Math.min(1, scrollY / h) : 1; }
   cur.progress = r; cur.lastRead = Date.now(); clearTimeout(saveT); saveT = setTimeout(() => { if (cur) putBook({ ...cur }); }, 400); }, { passive: true });
 function setFont(d) {
@@ -1251,7 +1437,7 @@ $('#back').onclick = () => history.state?.book ? history.back() : closeReader();
 addEventListener('popstate', e => {
   if (e.state?.book) openBook(e.state.book, false);
   else if (!R.hidden) closeReader();
-  else switchView(e.state?.view || pathToView(location.pathname), { push: false });
+  else switchView(e.state?.view || pathToView(location.pathname, location.hash), { push: false });
 });
 
 // ---------- Online status, install, service worker ----------
@@ -1393,6 +1579,49 @@ async function initialize() {
   if (view === 'settings') themePill.update(true);
   navPill.update(true);
   $('#font-setting').oninput = e => { settings.font = Number(e.target.value); $('#font-value').textContent = `${settings.font} px`; saveSet(); };
+  $('#export-stats-btn')?.addEventListener('click', async () => {
+    await activityQueue;
+    const [state, statRecords] = await Promise.all([
+      tx('activity', 'readonly', s => s.get('totals')),
+      allReadingStats(),
+    ]);
+    const actSummary = summarizeActivity(state || emptyActivity());
+    const catSummary = summarizeCategoryStats(statRecords, books, {
+      range: statsRange,
+      getCategories: getBookCategories,
+      getTitle: getDisplayTitle,
+    });
+    const rangeLabel = statsRange === 'week' ? 'Minggu Ini' : statsRange === 'month' ? 'Bulan Ini' : 'Semua Waktu';
+    const text = formatStatsExportText({ summary: catSummary, activitySummary: actSummary, rangeLabel });
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {}
+    if (copied) {
+      showNotice('Statistik disalin ke clipboard — siap dibagikan!');
+      return;
+    }
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lentera-statistik-${dayKey()}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice('Statistik diekspor sebagai berkas teks.');
+  });
+  $('#reset-stats-btn')?.addEventListener('click', async () => {
+    if (!confirm('Reset semua data statistik baca di perangkat ini?')) return;
+    await activityQueue;
+    await tx('readingStats', 'readwrite', s => s.clear());
+    await tx('activity', 'readwrite', s => s.put(emptyActivity(), 'totals'));
+    seenUnitsInSession.clear();
+    if (view === 'stats') await renderStatistics();
+    showNotice('Statistik baca berhasil direset.');
+  });
   await seed();
   for (const book of await allBooks()) {
     let changed = false;
