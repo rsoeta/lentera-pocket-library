@@ -12,9 +12,27 @@
       ]
     },
     {
+      "source": "/sw-lifecycle.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/(|index\\.html|rak|rak\\.html|statistik|statistik\\.html|pengaturan|pengaturan\\.html)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
       "source": "/(offline-enabled|manifest).json",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/((?:app|shell|offline|theme|covers|pdf-reader|formats|wake-lock|activity|motion-ui|seed)\\.js|style\\.css)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
       ]
     }
   ],

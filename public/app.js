@@ -529,7 +529,18 @@ addEventListener('online', net); addEventListener('offline', net); net();
 let deferred; addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; $('#install').hidden = false; });
 $('#install').onclick = async () => { deferred?.prompt(); await deferred?.userChoice; deferred = null; $('#install').hidden = true; };
 
-registerOffline().catch(error => console.warn('[Lentera offline]', error));
+registerOffline({
+  onUpdateAvailable: applyUpdate => {
+    const banner = $('#update-banner');
+    const btn = $('#update-now');
+    if (banner) banner.hidden = false;
+    if (btn) btn.onclick = () => {
+      btn.disabled = true;
+      btn.textContent = 'Memperbarui…';
+      applyUpdate();
+    };
+  },
+}).catch(error => console.warn('[Lentera offline]', error));
 async function seed() {
   if (localStorage.getItem('lentera-seeded')) return;
   const { default: list } = await import('/seed.js');

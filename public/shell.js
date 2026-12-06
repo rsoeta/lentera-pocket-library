@@ -10,6 +10,7 @@ const icon = (name) => {
 document.body.innerHTML = `
 <div id="library" class="view">
   <header class="top"><img src="/icon.svg" alt="" class="logo"><div><h1>Lentera</h1><p class="tag">Bacaan yang menyala saat lampu padam. · Vercel Live</p></div><div class="top-actions"><button id="theme-toggle" class="icon theme-btn" aria-label="Ganti tema" title="Tema otomatis">${icon('sun')}</button><span id="net" class="net"></span></div></header>
+  <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden><span>Versi baru tersedia</span><button id="update-now" class="btn primary update-btn" type="button">Update Sekarang</button></div>
   <div id="library-content">
     <h2 id="shelf-heading" class="section-title">Beranda</h2>
     <div class="tools"><input id="search" type="search" placeholder="Cari judul atau penulis…" aria-label="Cari judul atau penulis"><label class="btn primary">+ Tambah buku<input id="file" type="file" accept=".pdf,.txt,.epub,.docx,.md,.markdown,.html,.htm,application/pdf,application/epub+zip,application/epub,text/plain,text/markdown,text/html" multiple hidden></label></div>
