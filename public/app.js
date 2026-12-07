@@ -1,6 +1,6 @@
 import { BookFormatError, importBook, readableContent } from './formats.js';
 import { createPdfReader, rememberPdfPage } from './pdf-reader.js';
-import { applyActivity, createReadingClock, dayKey, emptyActivity, isFinished, matchesFilter, summarizeActivity } from './activity.js';
+import { applyActivity, countFavoriteBooks, createReadingClock, dayKey, emptyActivity, isFavoriteBook, isFinished, matchesFilter, summarizeActivity, toggleBookFavorite } from './activity.js';
 import {
   animateGridStagger,
   animateReaderEnter,
@@ -267,6 +267,9 @@ function pathToView(pathname = location.pathname, hash = location.hash) {
 if (location.pathname === '/index.html') history.replaceState(history.state, '', '/' + location.search + location.hash);
 let view = pathToView(location.pathname, location.hash);
 const viewScroll = { shelf: 0, favorite: 0, stats: 0, target: 0, settings: 0 };
+function getLiveBook(bookId, fallback = null) {
+  return books.find(item => item.id === bookId) || fallback;
+}
 const cardCache = new Map();
 function cardSignature(b, isLastRead) {
   return [
@@ -275,7 +278,7 @@ function cardSignature(b, isLastRead) {
     b.type || '',
     b.size || 0,
     Math.round((b.progress || 0) * 1000),
-    b.favorite ? 1 : 0,
+    isFavoriteBook(b) ? 1 : 0,
     isLastRead ? 1 : 0,
     isFinished(b) ? 1 : 0,
     b.cover ? 1 : 0,
@@ -314,7 +317,7 @@ function applyViewState(nextView, { animate = false, direction = 0 } = {}) {
   $('#statistics').hidden = view !== 'stats';
   if ($('#target-view')) $('#target-view').hidden = view !== 'target';
   $('#preferences').hidden = view !== 'settings';
-  $('#shelf-heading').textContent = view === 'favorite' ? 'Buku Favorit' : 'Rak Buku';
+  $('#shelf-heading').textContent = view === 'favorite' ? `Buku Favorit (${countFavoriteBooks(books)})` : 'Rak Buku';
   $('#shelf-filters').hidden = view !== 'shelf';
   if ($('#all-books')) $('#all-books').hidden = true;
   document.querySelectorAll('#bottom-nav a').forEach(a => {
@@ -465,7 +468,22 @@ function renderCategoryBar(baseList) {
   });
   if (!sameChildOrder(bar, chips)) bar.replaceChildren(...chips);
 }
+function updateShelfFilterCounts() {
+  const favCount = countFavoriteBooks(books);
+  const favBtn = $('#shelf-filters [data-filter="favorite"]');
+  if (favBtn) {
+    const nextLabel = `Favorit (${favCount})`;
+    if (favBtn.textContent !== nextLabel) {
+      favBtn.textContent = nextLabel;
+      if (view === 'shelf') filterPill.update(true);
+    }
+  }
+  if (view === 'favorite' && $('#shelf-heading')) {
+    $('#shelf-heading').textContent = `Buku Favorit (${favCount})`;
+  }
+}
 function renderGridFromCache({ animateGrid = false } = {}) {
+  updateShelfFilterCounts();
   const q = $('#search').value.trim().toLowerCase();
   const activeFilter = view === 'favorite' ? 'favorite' : filter;
   const baseList = books.filter(b => (getDisplayTitle(b, { truncate: false }).toLowerCase().includes(q) || b.title.toLowerCase().includes(q) || b.author?.toLowerCase().includes(q)) && matchesFilter(b, activeFilter));
@@ -508,6 +526,9 @@ function switchView(nextView, { push = true } = {}) {
   applyViewState(nextView, { animate: true, direction });
   navPill.update(false);
   if (view === 'shelf' || view === 'favorite') {
+    if (view === 'favorite' && selectedCategory !== 'Semua') {
+      selectedCategory = saveSelectedCategory('Semua');
+    }
     if (booksLoaded) renderGridFromCache();
     else void render();
     if (view === 'shelf') filterPill.update(true);
@@ -543,6 +564,9 @@ navPill.update(true);
 document.querySelectorAll('[data-filter]').forEach(button => {
   button.onclick = () => {
     filter = button.dataset.filter;
+    if (filter === 'favorite' && selectedCategory !== 'Semua') {
+      selectedCategory = saveSelectedCategory('Semua');
+    }
     document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
     filterPill.update(false);
     if (booksLoaded) renderGridFromCache();
@@ -720,8 +744,10 @@ async function upgradeLegacyPdfCover(book, covEl) {
     if (fileBlob && typeof fileBlob.arrayBuffer === 'function') {
       sharpCover = await pdfCover(fileBlob).catch(() => null);
     }
-    const updated = { ...book, coverVersion: COVER_VERSION, ...(sharpCover ? { cover: sharpCover } : {}) };
+    const live = getLiveBook(book.id, book);
+    const updated = { ...live, coverVersion: COVER_VERSION, ...(sharpCover ? { cover: sharpCover } : {}) };
     await putBook(updated);
+    books = books.map(item => (item.id === book.id ? updated : item));
     if (sharpCover && covEl?.isConnected) {
       const existing = covEl.querySelector('.cover-img');
       if (existing) existing.src = sharpCover;
@@ -740,9 +766,11 @@ async function backfillBookSize(b, metaEl) {
     const file = await getFile(b.id);
     const sz = computeByteSize(file);
     if (sz > 0) {
-      b.size = sz;
-      await putBook({ ...b, size: sz });
-      if (metaEl?.isConnected) metaEl.textContent = formatBookMeta(b);
+      const live = getLiveBook(b.id, b);
+      const updated = { ...live, size: sz };
+      await putBook(updated);
+      books = books.map(item => (item.id === b.id ? updated : item));
+      if (metaEl?.isConnected) metaEl.textContent = formatBookMeta(updated);
     }
   } catch {}
 }
@@ -855,8 +883,9 @@ function openCategoryDialog(book) {
   form.onsubmit = async e => {
     e.preventDefault();
     const finalCats = normalizeCategories(chosen);
+    const live = getLiveBook(book.id, book);
     const updated = {
-      ...book,
+      ...live,
       categories: finalCats,
       categoryManual: true,
       categoryReason: `Dipilih manual: ${finalCats.join(' + ')}.`,
@@ -1135,7 +1164,7 @@ function openRenameDialog(book) {
       input.focus();
       return;
     }
-    const updated = { ...book, displayTitle: nextVal };
+    const updated = { ...getLiveBook(book.id, book), displayTitle: nextVal };
     await putBook(updated);
     if (cur?.id === book.id) {
       cur.displayTitle = nextVal;
@@ -1148,7 +1177,7 @@ function openRenameDialog(book) {
 
   if (resetBtn) {
     resetBtn.onclick = async () => {
-      const updated = { ...book };
+      const updated = { ...getLiveBook(book.id, book) };
       delete updated.displayTitle;
       await putBook(updated);
       if (cur?.id === book.id) {
@@ -1214,15 +1243,44 @@ function card(b, isLastRead = false) {
   const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = `<i style="width:${(b.progress || 0) * 100}%"></i>`;
   const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.setAttribute('aria-label', 'Hapus ' + shownTitle); del.title = 'Hapus';
   const menuBtn = document.createElement('button'); menuBtn.className = 'book-menu-btn'; menuBtn.textContent = '⋮'; menuBtn.setAttribute('aria-label', 'Opsi buku ' + shownTitle); menuBtn.title = 'Ubah Kategori / Judul';
-  const favorite = document.createElement('button'); favorite.className = 'favorite'; favorite.textContent = b.favorite ? '♥' : '♡';
-  favorite.setAttribute('aria-label', 'Favorit ' + shownTitle); favorite.setAttribute('aria-pressed', String(!!b.favorite)); favorite.title = 'Favorit';
+  const bookId = b.id;
+  const initialFav = isFavoriteBook(b);
+  const favorite = document.createElement('button'); favorite.className = 'favorite'; favorite.textContent = initialFav ? '♥' : '♡';
+  favorite.setAttribute('aria-label', 'Favorit ' + shownTitle); favorite.setAttribute('aria-pressed', String(initialFav)); favorite.title = 'Favorit';
   favorite.onclick = async e => {
     e.stopPropagation(); favorite.disabled = true;
-    try { b.favorite = !b.favorite; await putBook({ ...b }); favorite.textContent = b.favorite ? '♥' : '♡'; favorite.setAttribute('aria-pressed', String(b.favorite)); favorite.classList.toggle('favorite-pop', b.favorite); if (filter === 'favorite') renderGridFromCache({ animateGrid: true }); }
-    catch (error) { b.favorite = !b.favorite; showNotice(`Favorit belum tersimpan: ${error.message}`, true); }
+    const prevBook = getLiveBook(bookId, b);
+    const prevFav = isFavoriteBook(prevBook);
+    const updated = toggleBookFavorite(prevBook);
+    const nextFav = isFavoriteBook(updated);
+    const cached = cardCache.get(bookId);
+    books = books.map(item => (item.id === bookId ? updated : item));
+    if (cur?.id === bookId) { cur.favorite = nextFav; cur.isFavorite = nextFav; }
+    favorite.textContent = nextFav ? '♥' : '♡';
+    favorite.setAttribute('aria-pressed', String(nextFav));
+    favorite.classList.toggle('favorite-pop', nextFav);
+    if (cached) cached.key = cardSignature(updated, Boolean(cached.last));
+    updateShelfFilterCounts();
+    try {
+      await putBook(updated);
+      if (filter === 'favorite' || view === 'favorite') {
+        renderGridFromCache({ animateGrid: true });
+        smoothScroll.resize();
+      }
+    }
+    catch (error) {
+      books = books.map(item => (item.id === bookId ? prevBook : item));
+      if (cur?.id === bookId) { cur.favorite = prevFav; cur.isFavorite = prevFav; }
+      favorite.textContent = prevFav ? '♥' : '♡';
+      favorite.setAttribute('aria-pressed', String(prevFav));
+      favorite.classList.remove('favorite-pop');
+      if (cached) cached.key = cardSignature(prevBook, Boolean(cached.last));
+      updateShelfFilterCounts();
+      showNotice(`Favorit belum tersimpan: ${error.message}`, true);
+    }
     finally { favorite.disabled = false; }
   };
-  menuBtn.onclick = e => { e.stopPropagation(); openBookMenuDialog(b); };
+  menuBtn.onclick = e => { e.stopPropagation(); openBookMenuDialog(getLiveBook(bookId, b)); };
   del.onclick = async e => { e.stopPropagation(); if (!confirm(`Hapus "${shownTitle}"?`)) return;
     await tx('books', 'readwrite', s => s.delete(b.id)); await tx('files', 'readwrite', s => s.delete(b.id)); render(); };
   const actions = document.createElement('div');
@@ -1240,7 +1298,7 @@ function card(b, isLastRead = false) {
     pressTimer = setTimeout(() => {
       pressTimer = null;
       suppressClickUntil = Date.now() + 600;
-      openBookMenuDialog(b);
+      openBookMenuDialog(getLiveBook(bookId, b));
     }, 500);
   });
   el.addEventListener('pointermove', e => {
@@ -1253,7 +1311,7 @@ function card(b, isLastRead = false) {
     if (e.target?.closest?.('.book-actions button')) return;
     e.preventDefault();
     clearPress();
-    openBookMenuDialog(b);
+    openBookMenuDialog(getLiveBook(bookId, b));
   });
   el.append(cov, catRow, titleWrap, m, bar, actions);
   el.onclick = () => {
@@ -2366,9 +2424,10 @@ async function migrateBookCategoriesInBackground() {
   for (const book of candidates) {
     try {
       if (book.categoryManual === true) {
+        const live = getLiveBook(book.id, book);
         const updated = {
-          ...book,
-          categories: normalizeCategories(book.categories || book.category),
+          ...live,
+          categories: normalizeCategories(live.categories || live.category),
         };
         delete updated.category;
         await putBook(updated);
@@ -2379,10 +2438,11 @@ async function migrateBookCategoriesInBackground() {
 
       const fileData = await getFile(book.id);
       const sampleText = await extractBookSampleText(book, fileData);
+      const live = getLiveBook(book.id, book);
       const cls = classifyBookContent({
-        title: book.title,
-        displayTitle: book.displayTitle,
-        author: book.author,
+        title: live.title,
+        displayTitle: live.displayTitle,
+        author: live.author,
         content: sampleText,
       });
       let nextCats = cls.categories;
@@ -2390,22 +2450,22 @@ async function migrateBookCategoriesInBackground() {
       if (
         nextCats.length === 1
         && nextCats[0] === 'Lainnya'
-        && typeof book.category === 'string'
-        && isValidCategory(book.category)
-        && book.category !== 'Lainnya'
+        && typeof live.category === 'string'
+        && isValidCategory(live.category)
+        && live.category !== 'Lainnya'
       ) {
-        nextCats = [book.category];
-        nextReason = book.categoryReason || `Dimigrasi dari kategori ${book.category}.`;
+        nextCats = [live.category];
+        nextReason = live.categoryReason || `Dimigrasi dari kategori ${live.category}.`;
       }
       const updated = {
-        ...book,
+        ...live,
         categories: nextCats,
         categoryReason: nextReason,
         categoryManual: false,
       };
       delete updated.category;
-      const prevStr = Array.isArray(book.categories) ? book.categories.join(',') : '';
-      if (prevStr !== nextCats.join(',') || typeof book.category === 'string' || book.categoryReason !== nextReason) {
+      const prevStr = Array.isArray(live.categories) ? live.categories.join(',') : '';
+      if (prevStr !== nextCats.join(',') || typeof live.category === 'string' || live.categoryReason !== nextReason) {
         await putBook(updated);
         books = books.map(item => (item.id === book.id ? updated : item));
         changedAny = true;
@@ -2678,6 +2738,12 @@ async function initialize() {
         }).categories;
       }
       delete updated.category;
+      changed = true;
+    }
+    const fav = isFavoriteBook(updated);
+    if (updated.favorite !== fav || updated.isFavorite !== fav) {
+      updated.favorite = fav;
+      updated.isFavorite = fav;
       changed = true;
     }
     if (changed || isFinished(updated)) await putBook(updated);

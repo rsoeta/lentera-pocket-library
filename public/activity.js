@@ -4,8 +4,25 @@ export function dayKey(value = Date.now()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 export function isFinished(book) { return !!book.completedAt || (book.progress || 0) >= 1; }
+export function isFavoriteBook(book) {
+  if (!book || typeof book !== 'object') return false;
+  if (typeof book.isFavorite === 'boolean') return book.isFavorite;
+  return Boolean(book.favorite);
+}
+export function toggleBookFavorite(book) {
+  const next = !isFavoriteBook(book);
+  return { ...book, favorite: next, isFavorite: next };
+}
+export function countFavoriteBooks(books = []) {
+  if (!Array.isArray(books)) return 0;
+  let total = 0;
+  for (const book of books) {
+    if (isFavoriteBook(book)) total++;
+  }
+  return total;
+}
 export function matchesFilter(book, filter) {
-  return filter === 'favorite' ? !!book.favorite : filter === 'finished' ? isFinished(book) : filter === 'unfinished' ? !isFinished(book) : true;
+  return filter === 'favorite' ? isFavoriteBook(book) : filter === 'finished' ? isFinished(book) : filter === 'unfinished' ? !isFinished(book) : true;
 }
 export function applyActivity(previous, event) {
   const state = structuredClone(previous);
