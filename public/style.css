@@ -443,6 +443,32 @@ html[data-theme="light"] .pdf-turn,#reader.light .pdf-turn{background:rgba(232,2
 .typo-preview-app-chips{display:block;font-size:.78em;color:var(--muted)}
 .typo-preview-read-kicker{display:block;font-size:.74em;font-weight:700;color:var(--amber);margin-bottom:6px}
 .typo-preview-read-body{font-size:1em;margin:0}
+/* category manager in settings */
+.cat-manage-section{display:flex;flex-direction:column;gap:12px}
+.cat-manage-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.cat-add-open-btn{padding:8px 14px;font-size:.82rem;border-radius:11px}
+.cat-manage-list{display:flex;flex-direction:column;gap:8px}
+.cat-manage-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 12px;border-radius:13px;background:var(--card);border:1px solid var(--line)}
+.cat-manage-info{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.cat-manage-dot{width:14px;height:14px;border-radius:50%;flex-shrink:0;border:1px solid rgba(255,255,255,.22)}
+html[data-theme="light"] .cat-manage-dot{border-color:rgba(0,0,0,.15)}
+.cat-manage-text{display:flex;flex-direction:column;min-width:0}
+.cat-manage-name{font-size:.88rem;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cat-manage-count{font-size:.74rem;color:var(--muted)}
+.cat-manage-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.cat-manage-btn{padding:6px 10px;font-size:.76rem;border-radius:9px}
+.cat-manage-btn.danger{border-color:var(--danger);color:var(--danger)}
+.cat-locked-tag{font-size:.7rem;font-weight:600;color:var(--muted);padding:4px 8px;border-radius:999px;border:1px dashed var(--line)}
+.cat-color-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cat-color-input{width:44px;height:36px;padding:2px;border-radius:10px;border:1px solid var(--line);background:var(--bg);cursor:pointer;flex-shrink:0}
+.cat-color-presets{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0}
+.cat-color-swatch{width:24px;height:24px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;transition:transform var(--dur-press) var(--ease-ios),border-color 150ms ease}
+.cat-color-swatch[aria-pressed="true"]{border-color:var(--text);transform:scale(1.12)}
+.cat-editor-kw-wrap{display:flex;flex-direction:column;gap:8px}
+.cat-editor-kw-wrap[hidden]{display:none}
+.cat-keywords-input{resize:vertical;min-height:64px;font-size:.86rem}
+.cat-editor-error{font-size:.78rem;color:var(--danger);margin:0;line-height:1.35}
+.cat-editor-error[hidden]{display:none}
 /* EPUB table of contents */
 #toc-dialog{width:min(92vw,520px);max-height:82dvh;padding:0;border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--text);box-shadow:0 20px 80px #000b}
 @keyframes backdrop-in{from{opacity:0}to{opacity:1}}

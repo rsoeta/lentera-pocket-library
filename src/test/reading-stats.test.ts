@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { dayKey } from '../../public/activity.js';
+import { addCategoryDefinition, resetManagedCategoriesToDefault, setManagedCategories } from '../../public/categories.js';
 import {
   ACTIVE_IDLE_MS,
   applyReadingStatDelta,
   formatStatsExportText,
+  getCategoryColor,
   isActivelyReading,
   isDateInRange,
   makeReadingStatId,
@@ -11,6 +13,9 @@ import {
 } from '../../public/reading-stats.js';
 
 describe('Statistik Baca per Kategori Lentera', () => {
+  afterEach(() => {
+    resetManagedCategoriesToDefault();
+  });
   it('hanya menganggap membaca aktif jika layar nyala, fokus, dan ada interaksi dalam 60 detik terakhir', () => {
     const now = 1_700_000_000_000;
     expect(isActivelyReading({
@@ -82,7 +87,7 @@ describe('Statistik Baca per Kategori Lentera', () => {
     expect(isDateInRange(ancientDate, 'all', now)).toBe(true);
 
     const books = [
-      { id: 'money', title: 'The Psychology of Money', categories: ['Keuangan', 'Pengembangan Diri'] },
+      { id: 'money', title: 'The Psychology of Money', categories: ['Ekonomi', 'Pengembangan Diri'] },
       { id: 'info', title: 'Informatika: Mengenal Algoritma', categories: ['Pelajaran'] },
     ];
     const records = [
@@ -93,6 +98,8 @@ describe('Statistik Baca per Kategori Lentera', () => {
     const weekSummary = summarizeCategoryStats(records, books, { range: 'week', now });
     expect(weekSummary.totalMinutes).toBe(45);
     expect(weekSummary.persona.title).toBe('Si Pemburu Cuan');
+    expect(weekSummary.categories.find(c => c.category === 'Ekonomi')?.minutes).toBe(45);
+    expect(weekSummary.categories.some(c => c.category === 'Keuangan')).toBe(false);
     expect(weekSummary.insights.praise.text).toContain('The Psychology of Money');
     expect(weekSummary.insights.praise.text).toContain('45 menit');
     expect(weekSummary.insights.challenge?.bookId).toBe('info');
@@ -108,12 +115,12 @@ describe('Statistik Baca per Kategori Lentera', () => {
     const books = [
       { id: '1', title: 'Novel Satu', categories: ['Novel'] },
       { id: '2', title: 'Pelajaran Satu', categories: ['Pelajaran'] },
-      { id: '3', title: 'Keuangan Satu', categories: ['Keuangan'] },
+      { id: '3', title: 'Ekonomi Satu', categories: ['Ekonomi'] },
     ];
     const records = [
       { id: `1:${today}`, bookId: '1', date: today, minutesRead: 20, pagesRead: 4, categories: ['Novel'], updatedAt: now },
       { id: `2:${today}`, bookId: '2', date: today, minutesRead: 20, pagesRead: 4, categories: ['Pelajaran'], updatedAt: now },
-      { id: `3:${today}`, bookId: '3', date: today, minutesRead: 20, pagesRead: 4, categories: ['Keuangan'], updatedAt: now },
+      { id: `3:${today}`, bookId: '3', date: today, minutesRead: 20, pagesRead: 4, categories: ['Ekonomi'], updatedAt: now },
     ];
 
     const summary = summarizeCategoryStats(records, books, { range: 'week', now });
@@ -127,5 +134,25 @@ describe('Statistik Baca per Kategori Lentera', () => {
     expect(exported).toContain('Si Pembaca Serba Bisa');
     expect(exported).toContain('60 menit');
     expect(exported).toContain('Streak Harian: 3 hari');
+  });
+
+  it('menyediakan warna dan persona untuk Sejarah, Politik, Ekonomi, serta warna kategori kustom', () => {
+    expect(getCategoryColor('Ekonomi')).toBe('#2ecc71');
+    expect(getCategoryColor('Keuangan')).toBe('#2ecc71');
+    expect(getCategoryColor('Sejarah')).toBe('#b85d3b');
+    expect(getCategoryColor('Politik')).toBe('#5c6bc0');
+
+    const added = addCategoryDefinition(undefined, { name: 'Filsafat', color: '#118877', keywords: 'filsafat' });
+    setManagedCategories(added.list);
+    expect(getCategoryColor('Filsafat')).toBe('#118877');
+
+    const now = new Date(2026, 11, 7, 9, 0, 0).getTime();
+    const today = dayKey(now);
+    const sejarahSummary = summarizeCategoryStats(
+      [{ id: `b:${today}`, bookId: 'b', date: today, minutesRead: 15, pagesRead: 5, categories: ['Sejarah'], updatedAt: now }],
+      [{ id: 'b', title: 'Perang Bubat', categories: ['Sejarah'] }],
+      { range: 'week', now },
+    );
+    expect(sejarahSummary.persona.title).toBe('Si Penjelajah Masa Lalu');
   });
 });

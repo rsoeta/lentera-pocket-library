@@ -26,19 +26,35 @@ import { createThemeController } from './theme.js';
 import { createInstallController } from './pwa-install.js';
 import { getDisplayTitle, getEditableTitle, resolvePresetDisplayTitle } from './book-title.js';
 import {
+  addCategoryDefinition,
   BOOK_CATEGORIES,
+  CATEGORY_COLOR_PRESETS,
   CATEGORY_MIGRATION_KEY,
   CATEGORY_SAMPLE_MAX_CHARS,
   classifyBookContent,
   countBooksByCategory,
+  deleteCategoryDefinition,
   FILTER_CATEGORIES,
+  formatKeywordsInput,
   getBookCategories,
+  getCategoryDefinition,
+  getCategoryDefinitions,
   isValidCategory,
+  LEGACY_CATEGORY_RENAMES,
+  MANAGED_CATEGORIES_KEY,
   matchesCategory,
   MAX_BOOK_CATEGORIES,
+  migrateBookCategoriesForDelete,
+  migrateBookCategoriesForRename,
+  migrateReadingStatsForDelete,
+  migrateReadingStatsForRename,
   normalizeCategories,
+  readManagedCategoriesFromStorage,
   readSavedCategory,
   saveSelectedCategory,
+  setManagedCategories,
+  updateCategoryDefinition,
+  writeManagedCategoriesToStorage,
 } from './categories.js';
 import { applyFallbackCover, computeByteSize, COVER_HEIGHT, COVER_VERSION, COVER_WIDTH, cropCoverTo2x3, formatContinueLabel, formatFileSize, hashTitle } from './covers.js';
 import { detectLanguage, TRANSLATE_CONFIRMED_KEY, translateParagraph } from './translate.js';
@@ -235,6 +251,7 @@ function errorMessage(error, name) {
 }
 
 // ---------- Library ----------
+setManagedCategories(readManagedCategoriesFromStorage());
 let books = [], booksLoaded = false, filter = 'all', selectedCategory = readSavedCategory(), statsRange = 'week';
 let cleanupGridCards = () => {}, cleanupStatCards = () => {};
 const smoothScroll = initSmoothScroll();
@@ -287,7 +304,7 @@ const navPill = initMenuPill($('#bottom-nav'), { activeSelector: 'a[aria-current
 const filterPill = initMenuPill($('#shelf-filters'), { activeSelector: 'button[aria-pressed="true"]' });
 const themePill = initMenuPill($('#theme-options'), { activeSelector: 'button[aria-pressed="true"]' });
 const statsRangePill = initMenuPill($('#stats-range'), { activeSelector: 'button[aria-pressed="true"]' });
-for (const dlgId of ['#book-menu-dialog', '#category-dialog', '#rename-dialog', '#toc-dialog', '#install-ios-dialog', '#translate-confirm-dialog']) {
+for (const dlgId of ['#book-menu-dialog', '#category-dialog', '#cat-editor-dialog', '#cat-delete-dialog', '#rename-dialog', '#toc-dialog', '#install-ios-dialog', '#translate-confirm-dialog']) {
   bindAnimatedDialogDismiss($(dlgId));
 }
 function applyViewState(nextView, { animate = false, direction = 0 } = {}) {
@@ -499,6 +516,7 @@ function switchView(nextView, { push = true } = {}) {
   } else if (view === 'target') {
     refreshDailyGoalUi();
   } else if (view === 'settings') {
+    renderCategoryManager();
     themePill.update(true);
   }
   smoothScroll.scrollInstant(viewScroll[nextView] || 0);
@@ -536,6 +554,7 @@ async function render() {
   books = (await allBooks()).sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
   booksLoaded = true;
   renderGridFromCache();
+  renderCategoryManager();
   if (view === 'stats') await renderStatistics();
   if (view === 'shelf') filterPill.update(true);
   smoothScroll.resize();
@@ -850,13 +869,254 @@ function openCategoryDialog(book) {
       delete cur.category;
     }
     await closeAnimatedDialog(dlg);
+    cardCache.clear();
     renderGridFromCache({ animateGrid: true });
+    renderCategoryManager();
     smoothScroll.resize();
     showNotice(`Kategori diubah ke "${finalCats.join(' + ')}".`);
   };
 
   openAnimatedDialog(dlg);
 }
+async function persistManagedCategories(nextList) {
+  const saved = setManagedCategories(nextList);
+  writeManagedCategoriesToStorage(saved);
+  await tx('settings', 'readwrite', s => s.put(saved, MANAGED_CATEGORIES_KEY)).catch(() => {});
+  cardCache.clear();
+  renderCategoryManager();
+  renderGridFromCache({ animateGrid: false });
+  if (view === 'stats') void renderStatistics();
+  return saved;
+}
+async function applyBookAndStatsRename(oldName, newName) {
+  if (!oldName || !newName || oldName === newName) return;
+  const currentBooks = await allBooks();
+  const migratedBooks = migrateBookCategoriesForRename(currentBooks, oldName, newName);
+  for (let i = 0; i < currentBooks.length; i++) {
+    if (migratedBooks[i] !== currentBooks[i]) {
+      await putBook(migratedBooks[i]);
+    }
+  }
+  books = migrateBookCategoriesForRename(books, oldName, newName);
+  if (cur && Array.isArray(cur.categories) && cur.categories.includes(oldName)) {
+    cur.categories = migrateBookCategoriesForRename([cur], oldName, newName)[0].categories;
+    delete cur.category;
+  }
+  const currentStats = await allReadingStats();
+  const migratedStats = migrateReadingStatsForRename(currentStats, oldName, newName);
+  for (let i = 0; i < currentStats.length; i++) {
+    if (migratedStats[i] !== currentStats[i]) {
+      await tx('readingStats', 'readwrite', s => s.put(migratedStats[i]));
+    }
+  }
+  cachedReadingStats = migratedStats;
+  if (selectedCategory === oldName) {
+    selectedCategory = saveSelectedCategory(newName);
+  }
+}
+async function applyBookAndStatsDelete(deletedName, targetCategory) {
+  const currentBooks = await allBooks();
+  const migratedBooks = migrateBookCategoriesForDelete(currentBooks, deletedName, targetCategory);
+  for (let i = 0; i < currentBooks.length; i++) {
+    if (migratedBooks[i] !== currentBooks[i]) {
+      await putBook(migratedBooks[i]);
+    }
+  }
+  books = migrateBookCategoriesForDelete(books, deletedName, targetCategory);
+  if (cur && Array.isArray(cur.categories) && cur.categories.includes(deletedName)) {
+    cur.categories = migrateBookCategoriesForDelete([cur], deletedName, targetCategory)[0].categories;
+    delete cur.category;
+  }
+  const currentStats = await allReadingStats();
+  const migratedStats = migrateReadingStatsForDelete(currentStats, deletedName, targetCategory);
+  for (let i = 0; i < currentStats.length; i++) {
+    if (migratedStats[i] !== currentStats[i]) {
+      await tx('readingStats', 'readwrite', s => s.put(migratedStats[i]));
+    }
+  }
+  cachedReadingStats = migratedStats;
+  if (selectedCategory === deletedName) {
+    selectedCategory = saveSelectedCategory('Semua');
+  }
+}
+function renderCategoryManager() {
+  const host = $('#cat-manage-list');
+  if (!host) return;
+  const defs = getCategoryDefinitions();
+  const counts = countBooksByCategory(books);
+  host.replaceChildren(...defs.map(def => {
+    const row = document.createElement('div');
+    row.className = 'cat-manage-row';
+    const info = document.createElement('div');
+    info.className = 'cat-manage-info';
+    const dot = document.createElement('span');
+    dot.className = 'cat-manage-dot';
+    dot.style.background = def.color;
+    const textWrap = document.createElement('div');
+    textWrap.className = 'cat-manage-text';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'cat-manage-name';
+    nameEl.textContent = def.name;
+    const countEl = document.createElement('span');
+    countEl.className = 'cat-manage-count';
+    countEl.textContent = `${counts[def.name] || 0} buku`;
+    textWrap.append(nameEl, countEl);
+    info.append(dot, textWrap);
+
+    const actions = document.createElement('div');
+    actions.className = 'cat-manage-actions';
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn cat-manage-btn';
+    editBtn.textContent = 'Ubah';
+    editBtn.setAttribute('aria-label', `Ubah kategori ${def.name}`);
+    editBtn.onclick = () => openCategoryEditorDialog(def.name);
+    actions.append(editBtn);
+
+    if (def.name === 'Lainnya') {
+      const badge = document.createElement('span');
+      badge.className = 'cat-locked-tag';
+      badge.textContent = 'Bawaan';
+      actions.append(badge);
+    } else {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn cat-manage-btn danger';
+      delBtn.textContent = 'Hapus';
+      delBtn.setAttribute('aria-label', `Hapus kategori ${def.name}`);
+      delBtn.onclick = () => openCategoryDeleteDialog(def.name);
+      actions.append(delBtn);
+    }
+    row.append(info, actions);
+    return row;
+  }));
+}
+function openCategoryEditorDialog(editName = null) {
+  const dlg = $('#cat-editor-dialog');
+  const titleEl = $('#cat-editor-title');
+  const form = $('#cat-editor-form');
+  const nameInput = $('#cat-editor-name');
+  const colorInput = $('#cat-editor-color');
+  const presetsEl = $('#cat-color-presets');
+  const kwWrap = $('#cat-editor-kw-wrap');
+  const kwInput = $('#cat-editor-keywords');
+  const errorEl = $('#cat-editor-error');
+  const cancelBtn = $('#cat-editor-cancel');
+  if (!dlg || !form || !nameInput || !colorInput || !presetsEl || !kwInput) return;
+
+  const isEdit = Boolean(editName);
+  const existing = isEdit ? getCategoryDefinition(editName) : null;
+  const isLocked = editName === 'Lainnya';
+  if (titleEl) titleEl.textContent = isEdit ? `Ubah Kategori "${editName}"` : 'Tambah Kategori';
+  nameInput.value = existing ? existing.name : '';
+  nameInput.disabled = isLocked;
+  const initialColor = existing?.color || CATEGORY_COLOR_PRESETS[getCategoryDefinitions().length % CATEGORY_COLOR_PRESETS.length];
+  colorInput.value = initialColor;
+  kwInput.value = existing ? formatKeywordsInput(existing.keywords) : '';
+  if (kwWrap) kwWrap.hidden = isLocked;
+  if (errorEl) { errorEl.textContent = ''; errorEl.hidden = true; }
+
+  const syncSwatches = activeHex => {
+    presetsEl.querySelectorAll('.cat-color-swatch').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.color === activeHex.toLowerCase()));
+    });
+  };
+  presetsEl.replaceChildren(...CATEGORY_COLOR_PRESETS.map(hex => {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'cat-color-swatch';
+    sw.dataset.color = hex.toLowerCase();
+    sw.style.background = hex;
+    sw.setAttribute('aria-label', `Warna ${hex}`);
+    sw.onclick = () => {
+      colorInput.value = hex;
+      syncSwatches(hex);
+    };
+    return sw;
+  }));
+  syncSwatches(initialColor);
+  colorInput.oninput = () => syncSwatches(colorInput.value);
+  if (cancelBtn) cancelBtn.onclick = () => { void closeAnimatedDialog(dlg); };
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const defs = getCategoryDefinitions();
+    const payload = {
+      name: isLocked ? 'Lainnya' : nameInput.value,
+      color: colorInput.value,
+      keywords: isLocked ? [] : parseKeywordsInput(kwInput.value),
+    };
+    const res = isEdit
+      ? updateCategoryDefinition(defs, editName, payload)
+      : addCategoryDefinition(defs, payload);
+    if (!res.ok) {
+      if (errorEl) { errorEl.textContent = res.error; errorEl.hidden = false; }
+      return;
+    }
+    if (res.renamedFrom) {
+      await applyBookAndStatsRename(res.renamedFrom, res.entry.name);
+    }
+    await persistManagedCategories(res.list);
+    await closeAnimatedDialog(dlg);
+    showNotice(isEdit
+      ? (res.renamedFrom ? `Kategori "${res.renamedFrom}" diubah menjadi "${res.entry.name}".` : `Kategori "${res.entry.name}" diperbarui.`)
+      : `Kategori "${res.entry.name}" ditambahkan.`);
+  };
+
+  openAnimatedDialog(dlg);
+  if (!isLocked) nameInput.focus();
+}
+function openCategoryDeleteDialog(targetName) {
+  if (!targetName || targetName === 'Lainnya') {
+    showNotice('Kategori "Lainnya" tidak boleh dihapus.', true);
+    return;
+  }
+  const dlg = $('#cat-delete-dialog');
+  const form = $('#cat-delete-form');
+  const msgEl = $('#cat-delete-message');
+  const wrapEl = $('#cat-delete-target-wrap');
+  const selectEl = $('#cat-delete-target');
+  const cancelBtn = $('#cat-delete-cancel');
+  if (!dlg || !form || !msgEl || !selectEl) return;
+
+  const affected = books.filter(b => getBookCategories(b).includes(targetName));
+  const alternatives = getCategoryDefinitions().filter(c => c.name !== targetName);
+  selectEl.replaceChildren(...alternatives.map(c => {
+    const opt = document.createElement('option');
+    opt.value = c.name;
+    opt.textContent = c.name;
+    return opt;
+  }));
+  if (alternatives.some(c => c.name === 'Lainnya')) selectEl.value = 'Lainnya';
+
+  if (affected.length > 0) {
+    msgEl.textContent = `Kategori "${targetName}" masih dipakai oleh ${affected.length} buku. Pindahkan ${affected.length} buku ke kategori mana?`;
+    if (wrapEl) wrapEl.hidden = false;
+  } else {
+    msgEl.textContent = `Hapus kategori "${targetName}"? Belum ada buku di kategori ini.`;
+    if (wrapEl) wrapEl.hidden = true;
+  }
+
+  if (cancelBtn) cancelBtn.onclick = () => { void closeAnimatedDialog(dlg); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const moveTarget = affected.length > 0 ? (selectEl.value || 'Lainnya') : 'Lainnya';
+    await applyBookAndStatsDelete(targetName, moveTarget);
+    const delRes = deleteCategoryDefinition(getCategoryDefinitions(), targetName);
+    if (!delRes.ok) {
+      showNotice(delRes.error, true);
+      return;
+    }
+    await persistManagedCategories(delRes.list);
+    await closeAnimatedDialog(dlg);
+    showNotice(affected.length > 0
+      ? `Kategori "${targetName}" dihapus. ${affected.length} buku dipindahkan ke "${moveTarget}".`
+      : `Kategori "${targetName}" dihapus.`);
+  };
+
+  openAnimatedDialog(dlg);
+}
+$('#cat-add-open-btn')?.addEventListener('click', () => openCategoryEditorDialog(null));
 function openRenameDialog(book) {
   const dlg = $('#rename-dialog');
   const origEl = $('#rename-original');
@@ -2385,6 +2645,17 @@ async function initialize() {
     checkDailyReminder();
   });
   syncDailyGoalSettingsUi();
+  const savedCatsDb = await tx('settings', 'readonly', s => s.get(MANAGED_CATEGORIES_KEY)).catch(() => null);
+  const initialManagedCats = Array.isArray(savedCatsDb) && savedCatsDb.length
+    ? setManagedCategories(savedCatsDb)
+    : setManagedCategories(readManagedCategoriesFromStorage());
+  writeManagedCategoriesToStorage(initialManagedCats);
+  void tx('settings', 'readwrite', s => s.put(initialManagedCats, MANAGED_CATEGORIES_KEY)).catch(() => {});
+  for (const [oldCat, newCat] of Object.entries(LEGACY_CATEGORY_RENAMES)) {
+    if (!isValidCategory(oldCat) && isValidCategory(newCat)) {
+      await applyBookAndStatsRename(oldCat, newCat);
+    }
+  }
   await seed();
   for (const book of await allBooks()) {
     let changed = false;
@@ -2397,8 +2668,8 @@ async function initialize() {
       }
     }
     if (!Array.isArray(updated.categories)) {
-      if (typeof updated.category === 'string' && isValidCategory(updated.category)) {
-        updated.categories = [updated.category];
+      if (typeof updated.category === 'string' && updated.category) {
+        updated.categories = normalizeCategories([updated.category]);
       } else {
         updated.categories = classifyBookContent({
           title: updated.title,

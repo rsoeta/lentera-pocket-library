@@ -1,10 +1,11 @@
 import { dayKey } from './activity.js';
+import { getCategoryColorFromStore, normalizeCategory } from './categories.js';
 
 export const ACTIVE_IDLE_MS = 60000;
 
 export const CATEGORY_COLORS = {
   'Pengembangan Diri': '#ffb21a',
-  Keuangan: '#2ecc71',
+  Ekonomi: '#2ecc71',
   Novel: '#9b6dff',
   Pelajaran: '#3b9eff',
   'Puisi & Agama': '#e67e22',
@@ -14,6 +15,8 @@ export const CATEGORY_COLORS = {
   'Fiksi Ilmiah': '#4dd0e1',
   Cerpen: '#8bc34a',
   Panduan: '#ff9800',
+  Sejarah: '#b85d3b',
+  Politik: '#5c6bc0',
   Komik: '#ff5252',
   Biografi: '#a1887f',
   Lainnya: '#90a4ae',
@@ -22,7 +25,7 @@ export const CATEGORY_COLORS = {
 const PERSONA_MAP = {
   'Pengembangan Diri': { title: 'Si Pembelajar Diri', badge: '🌱' },
   Novel: { title: 'Si Penjelajah Cerita', badge: '📖' },
-  Keuangan: { title: 'Si Pemburu Cuan', badge: '💰' },
+  Ekonomi: { title: 'Si Pemburu Cuan', badge: '💰' },
   Pelajaran: { title: 'Si Rajin Belajar', badge: '🎓' },
   'Puisi & Agama': { title: 'Si Perenung Makna', badge: '🕯️' },
   'Parenting & Keluarga': { title: 'Si Penjaga Hangatnya Keluarga', badge: '🏡' },
@@ -31,12 +34,15 @@ const PERSONA_MAP = {
   'Fiksi Ilmiah': { title: 'Si Penjelajah Masa Depan', badge: '🚀' },
   Cerpen: { title: 'Si Penikmat Kisah Ringkas', badge: '🔖' },
   Panduan: { title: 'Si Serba Praktis', badge: '🧭' },
+  Sejarah: { title: 'Si Penjelajah Masa Lalu', badge: '🏺' },
+  Politik: { title: 'Si Pengamat Kebijakan', badge: '⚖️' },
   Komik: { title: 'Si Penggemar Visual', badge: '🎨' },
   Biografi: { title: 'Si Penelusur Jejak Tokoh', badge: '🏛️' },
 };
 
 export function getCategoryColor(category = 'Lainnya') {
-  return CATEGORY_COLORS[category] || CATEGORY_COLORS.Lainnya;
+  const norm = normalizeCategory(category);
+  return getCategoryColorFromStore(norm) || CATEGORY_COLORS[norm] || CATEGORY_COLORS.Lainnya;
 }
 
 export function isLightColor(hex = '#90a4ae') {
@@ -140,9 +146,10 @@ export function summarizeCategoryStats(records = [], books = [], {
     }
 
     const book = bookMap.get(rec.bookId);
-    const cats = book
+    const rawCats = book
       ? getCategories(book)
       : (Array.isArray(rec.categories) && rec.categories.length ? rec.categories : ['Lainnya']);
+    const cats = [...new Set(rawCats.map(c => normalizeCategory(c)))].slice(0, 2);
 
     for (const cat of cats) {
       catMinutes.set(cat, (catMinutes.get(cat) || 0) + min);

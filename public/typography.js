@@ -257,7 +257,7 @@ export function suggestFontForBook(book) {
   if (cats.includes('Puisi & Agama') || /rumi|puisi|sajak|syair|sastra/i.test(titleText)) {
     return 'classic';
   }
-  const sansCats = new Set(['Pelajaran', 'Panduan', 'Pengembangan Diri', 'Keuangan', 'Parenting & Keluarga', 'Komunikasi']);
+  const sansCats = new Set(['Pelajaran', 'Panduan', 'Pengembangan Diri', 'Ekonomi', 'Keuangan', 'Politik', 'Parenting & Keluarga', 'Komunikasi']);
   if (cats.some(c => sansCats.has(c))) {
     return 'sans';
   }
